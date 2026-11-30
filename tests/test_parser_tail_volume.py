@@ -185,6 +185,112 @@ def test_beautis_sku_tabs_keep_both_prices():
     assert product["volume_match"] == "exact"
 
 
+def test_paradise_variations_keep_each_size_price():
+    from bs4 import BeautifulSoup
+
+    html = """
+    <div class="product">
+      <div class="product-variation">
+        <a class="product-link-wrapper" href="/uk/product/113322?v=74064">
+          <div class="product-ttl"><p>Dermalogica MediBac Clearing Skin Wash</p></div>
+        </a>
+        <div class="price final-price new-price">1 820 грн</div>
+        <div class="product-sizes"><div>volume</div><div>250 мл</div></div>
+      </div>
+      <div class="product-variation">
+        <a class="product-link-wrapper" href="/uk/product/113322?v=74065">
+          <div class="product-ttl"><p>Dermalogica MediBac Clearing Skin Wash</p></div>
+        </a>
+        <div class="price final-price new-price">2 583 грн</div>
+        <div class="product-sizes"><div>volume</div><div>500 мл</div></div>
+      </div>
+    </div>
+    """
+    site = next(item for item in cp.SITES if item.name == "Paradise Fruit")
+    cards = cp.parse_cards(site, BeautifulSoup(html, "lxml"))
+    assert len(cards) == 1
+    product = cp._preloaded_product(cards[0], f"{WASH} 500 мл")
+    assert product["volume_match"] == "exact"
+    assert product["price"] == 2583
+    assert "500" in (product.get("volume") or "")
+
+
+def test_amoris_selected_size_keeps_the_shown_price():
+    from bs4 import BeautifulSoup
+
+    html = """
+    <select id="input-option21292">
+      <option value="38085" selected>250ml</option>
+      <option value="38086">500ml</option>
+    </select>
+    """
+    options = cp.volume_choices(BeautifulSoup(html, "lxml"))
+    ours_500 = cp._preloaded_product(
+        {"title": WASH, "url": "https://amoris.com.ua/product/18301", "price": 2130, "options": options},
+        f"{WASH} 500 мл",
+    )
+    assert ours_500["volume_match"] == "mismatch"
+    assert ours_500["price"] == 2130
+    assert "250" in (ours_500.get("volume") or "")
+    ours_250 = cp._preloaded_product(
+        {"title": WASH, "url": "https://amoris.com.ua/product/18301", "price": 2130, "options": options},
+        f"{WASH} 250 мл",
+    )
+    assert ours_250["volume_match"] == "exact"
+    assert ours_250["price"] == 2130
+
+
+def test_bonvivant_sale_price_is_not_the_old_price():
+    from bs4 import BeautifulSoup
+
+    html = """
+    <select>
+      <option data-minprice="1820" data-price="2600" selected>250 мл</option>
+      <option data-minprice="2583" data-price="3690">500 мл</option>
+    </select>
+    """
+    options = cp.volume_choices(BeautifulSoup(html, "lxml"))
+    product = cp._preloaded_product(
+        {"title": WASH, "url": "https://bonvivant.ua/ua-clearing-skin-wash/", "price": 1820, "options": options},
+        f"{WASH} 500 мл",
+    )
+    assert product["price"] == 2583
+    assert product["volume_match"] == "exact"
+
+
+def test_makeup_hidden_name_sets_the_card_size():
+    from bs4 import BeautifulSoup
+
+    html = """
+    <script>{"url":"/ua/product/757768/#/option/1","meta":{"name":"Dermalogica Clearing Skin Wash 250ml"}}</script>
+    <div class="ProductCard__card">
+      <a class="ProductCard__link" href="/ua/product/757768/">Очищувальний гель для обличчя</a>
+      <div class="ProductCard__subTitle">Dermalogica Clearing Skin Wash</div>
+      <div class="Price__priceCurrent">1820 ₴</div>
+    </div>
+    """
+    site = next(item for item in cp.SITES if item.name == "Makeup")
+    cards = cp.parse_cards(site, BeautifulSoup(html, "lxml"))
+    assert cards and "250" in cards[0]["title"]
+    product = cp._preloaded_product(cards[0], f"{WASH} 500 мл")
+    assert product["volume_match"] == "mismatch"
+
+
+def test_page_options_ignore_sizes_of_other_products():
+    from bs4 import BeautifulSoup
+
+    html = """
+    <div class="product-info">
+      <select><option selected>250 мл</option></select>
+    </div>
+    <select><option>500 мл</option></select>
+    """
+    options = cp.extract_options(BeautifulSoup(html, "lxml"))
+    volumes = {item.get("volume") for item in options}
+    assert "250 мл" in volumes
+    assert "500 мл" not in volumes
+
+
 def test_one_card_cannot_price_two_sizes():
     url = MAKEUP
     shop = {

@@ -2277,10 +2277,29 @@ def _card_out_of_stock(card) -> bool:
     return False
 
 
+def _embedded_product_volumes(soup) -> dict:
+    """Один розмір на id товару, якщо сторінка ховає його в назві схеми, а не в картці (Makeup)."""
+    if soup is None:
+        return {}
+    blob = str(soup)
+    by_id: dict[str, set] = {}
+    patterns = (
+        re.compile(r'/product/(\d+)/.{0,320}?name\\":\\"([^\\"]{0,200})', re.I),
+        re.compile(r'/product/(\d+)/.{0,320}?"name"\s*:\s*"([^"]{0,200})"', re.I),
+    )
+    for pattern in patterns:
+        for pid, name in pattern.findall(blob):
+            volumes = extract_volumes(name)
+            if volumes:
+                by_id.setdefault(pid, set()).add(volumes[0])
+    return {pid: next(iter(volumes)) for pid, volumes in by_id.items() if len(volumes) == 1}
+
+
 def parse_cards(site: SiteConfig, soup) -> list:
     """Картки товарів зі сторінки пошуку або каталогу бренду: назва, ціна, посилання, наявність."""
     items = []
     seen = set()
+    embedded_volumes = _embedded_product_volumes(soup)
     for card in soup.select(site.card_selector):
         link = card.select_one(site.card_link) if site.card_link else None
         href = (link.get("href") if link else "") or ""
@@ -2319,6 +2338,11 @@ def parse_cards(site: SiteConfig, soup) -> list:
             if unit and not extract_volumes(title):
                 title = f"{title} {re.sub(r'(?<=[0-9])(?=[a-zA-Zа-яА-Я])', ' ', unit)}"
         title = clean_title(title)
+        if not extract_volumes(title):
+            product_id = re.search(r"/product/(\d+)", url)
+            hidden = embedded_volumes.get(product_id.group(1)) if product_id else None
+            if hidden:
+                title = f"{title} {format_volume(hidden)}"
         # Довгі описи з карток (Skin Health) лише для бренду — обрізаємо шум.
         if len(title) > 160:
             title = title[:160].rsplit(" ", 1)[0].strip()
@@ -3352,14 +3376,18 @@ def extract_visible_price(soup) -> Optional[float]:
 def _node_price(node) -> Optional[float]:
     if node is None:
         return None
-    for attr in ("data-price", "data-price-value", "content"):
+    prices = []
+    for attr in ("data-minprice", "data-price", "data-price-value", "content"):
         raw = node.get(attr)
         if not raw:
             continue
         price = valid_price(raw)
         if price is not None:
-            return price
-    return None
+            prices.append(price)
+    if not prices:
+        return None
+    # data-price інколи є старою ціною, а data-minprice — тією, що на картці.
+    return min(prices)
 
 
 def volume_choices(node) -> list:
@@ -3369,7 +3397,7 @@ def volume_choices(node) -> list:
     found = []
     seen = set()
 
-    def add(text: str, price, active: bool) -> None:
+    def add(text: str, price, active: bool, url: str = "") -> None:
         volumes = extract_volumes(text or "")
         if not volumes:
             return
@@ -3378,14 +3406,17 @@ def volume_choices(node) -> list:
         if key in seen:
             return
         seen.add(key)
-        found.append({
+        choice = {
             "volume": format_volume(volume_raw),
             "volume_raw": volume_raw,
             "packaging": parse_packaging(text or ""),
             "price": price,
             "active": bool(active),
             "label": (text or "")[:90],
-        })
+        }
+        if url:
+            choice["url"] = url
+        found.append(choice)
 
     for opt in node.select("select option"):
         text = re.sub(r"\s+", " ", opt.get_text(" ", strip=True))
@@ -3401,6 +3432,13 @@ def volume_choices(node) -> list:
         price = _node_price(item.select_one("[data-price]"))
         active = "active" in (item.get("class") or []) or item.select_one("input[checked]") is not None
         add(text, price, active)
+    for block in node.select(".product-variation"):
+        size_node = block.select_one(".product-sizes")
+        text = re.sub(r"\s+", " ", size_node.get_text(" ", strip=True)) if size_node else ""
+        price_node = block.select_one(".final-price, .new-price")
+        price = valid_price(price_node.get_text(" ", strip=True)) if price_node else None
+        link = block.select_one("a[href]")
+        add(text, price, False, (link.get("href") if link else "") or "")
     return found
 
 
@@ -3443,7 +3481,7 @@ def extract_options(soup) -> list:
                 "label": text[:90],
             }
         )
-    for choice in volume_choices(soup):
+    for choice in volume_choices(scope):
         key = (
             choice.get("volume_raw"),
             choice.get("packaging"),
@@ -3482,7 +3520,16 @@ def apply_matching_option(product: dict, query_volume) -> dict:
             product["volume_raw"] = option["volume_raw"]
             product["volume_match"] = "exact"
             return product
-        product["volume_match"] = "option_no_price"
+        shown = next(
+            (item for item in options if item.get("active") and item.get("volume_raw")),
+            None,
+        )
+        if shown:
+            product["volume"] = shown["volume"]
+            product["volume_raw"] = shown["volume_raw"]
+            product["volume_match"] = "mismatch"
+        else:
+            product["volume_match"] = "option_no_price"
         product["price_note"] = (
             f"на сторінці є {option['volume']}, але показана ціна може бути за інший обʼєм"
         )
