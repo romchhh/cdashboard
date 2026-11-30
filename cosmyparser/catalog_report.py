@@ -34,8 +34,11 @@ from cosmy_parse import (
     extract_brand,
     extract_volumes,
     format_volume,
+    VOLUME_RE,
     market_summary,
+    normalize_text,
     search_all,
+    url_volume_text,
     set_search_feed_model,
     site_carries_brand,
     valid_price,
@@ -180,6 +183,8 @@ def load_catalog() -> list:
 
 def _volume_raw(item: dict):
     vols = extract_volumes(item.get("volume") or "") or extract_volumes(item.get("title") or "")
+    if not vols:
+        vols = extract_volumes(url_volume_text(item.get("url") or item.get("best_url") or ""))
     return vols[0] if vols else None
 
 
@@ -554,6 +559,89 @@ def build_row(product: dict, payload: dict) -> dict:
     }
 
 
+def _size_identity(row: dict) -> str:
+    text = " ".join(bit for bit in (row.get("name"), row.get("query")) if bit)
+    return normalize_text(VOLUME_RE.sub(" ", text))
+
+
+def _refresh_market(row: dict) -> None:
+    shops = row.get("shops") or {}
+    matched = {
+        site: info
+        for site, info in shops.items()
+        if info.get("status") == "match" and valid_price(info.get("price"))
+    }
+    prices = sorted(info["price"] for info in matched.values())
+    our = row.get("our_price")
+    carrying = [site for site, info in shops.items() if info.get("status") != "no_brand"]
+    row["found"] = len(prices)
+    row["shops_with_brand"] = len(carrying)
+    row["found_label"] = f"{len(prices)} з {len(carrying) or len(shops)}"
+    if not prices:
+        row["market_min"] = row["market_median"] = row["market_avg"] = row["market_max"] = None
+        row["min_site"] = row["min_url"] = None
+        row["diff_min_uah"] = row["diff_min_pct"] = row["diff_median_pct"] = None
+        row["position"], row["advice"] = position_and_advice(
+            our, {"count": 0, "min": None, "median": None, "min_site": None}
+        )
+        return
+    min_site = min(matched, key=lambda site: matched[site]["price"])
+    median = round(statistics.median(prices), 2)
+    row["market_min"] = prices[0]
+    row["min_site"] = min_site
+    row["min_url"] = matched[min_site].get("url")
+    row["market_median"] = median
+    row["market_avg"] = round(sum(prices) / len(prices), 2)
+    row["market_max"] = prices[-1]
+    row["diff_min_uah"] = round(our - prices[0], 2) if our else None
+    row["diff_min_pct"] = round((our - prices[0]) / prices[0] * 100, 1) if our else None
+    row["diff_median_pct"] = round((our - median) / median * 100, 1) if our and median else None
+    row["position"], row["advice"] = position_and_advice(
+        our, {"count": len(prices), "min": prices[0], "min_site": min_site, "median": median}
+    )
+
+
+def disambiguate_shared_cards(rows: list) -> None:
+    """Одна картка без розміру не може бути ціною і 250 мл, і 500 мл."""
+    groups: dict[str, list] = {}
+    for row in rows or []:
+        if not isinstance(row, dict) or not row.get("shops") or not row.get("ref_volume"):
+            continue
+        key = _size_identity(row)
+        if key:
+            groups.setdefault(key, []).append(row)
+    for group in groups.values():
+        if len(group) < 2 or len({row.get("ref_volume") for row in group}) < 2:
+            continue
+        claims: dict[tuple, list] = {}
+        for row in group:
+            for site, info in (row.get("shops") or {}).items():
+                if not isinstance(info, dict) or info.get("status") != "match" or info.get("volume"):
+                    continue
+                token = info.get("url") or info.get("title") or ""
+                if token:
+                    claims.setdefault((site, token), []).append((row, info))
+        touched: list = []
+        for hits in claims.values():
+            if len(hits) < 2:
+                continue
+            price = valid_price(hits[0][1].get("price"))
+
+            def distance(pair, price=price):
+                our = pair[0].get("our_price")
+                if not our or not price:
+                    return 9e9
+                return abs(price - our) / our
+
+            hits.sort(key=distance)
+            for row, info in hits[1:]:
+                info["status"] = "other_volume"
+                info["reason"] = "та сама картка ближче до іншої фасовки"
+                touched.append(row)
+        for row in touched:
+            _refresh_market(row)
+
+
 # ---------------------------------------------------------------- запуск
 
 def run_catalog(
@@ -780,6 +868,7 @@ def run_catalog(
             )
         return report
 
+    disambiguate_shared_cards([row for row in rows if row])
     report = _write_partial(final=True)
     report["total"] = total
     report["partial"] = False

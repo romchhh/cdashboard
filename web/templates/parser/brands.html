@@ -150,6 +150,8 @@
                                 <span class="parser-status parser-status--run">триває</span>
                                 {% elif b.state == 'done' %}
                                 <span class="parser-status parser-status--ok">готово</span>
+                                {% elif b.state == 'partial' %}
+                                <span class="parser-status parser-status--run">хвіст у черзі</span>
                                 {% elif b.state == 'error' %}
                                 <span class="parser-status parser-status--err" title="{{ b.error or '' }}">помилка</span>
                                 {% else %}

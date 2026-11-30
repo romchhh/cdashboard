@@ -35,6 +35,13 @@
                 <input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}">
                 <button type="submit" class="btn btn-primary" id="brandRunBtn" {% if not brand_enabled %}disabled title="Спочатку увімкніть бренд"{% endif %}>{{ ui_icon('refresh') }} {% if report %}Оновити моніторинг{% else %}Запустити моніторинг{% endif %}</button>
             </form>
+            {% if report %}
+            <form method="post" action="/parser/brands/{{ brand_info.slug if brand_info else brand }}/run" onsubmit="return confirm('Зібрати бренд заново з першого товару? Уже зібрані ціни буде перезаписано.');">
+                <input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}">
+                <input type="hidden" name="fresh" value="1">
+                <button type="submit" class="btn btn-secondary" {% if not brand_enabled %}disabled{% endif %}>Зібрати заново</button>
+            </form>
+            {% endif %}
             <form method="post" action="/parser/brands/{{ brand_info.slug if brand_info else brand }}/stop" id="brandStopForm" {% if not report_status or report_status.state != 'running' %}hidden{% endif %} onsubmit="return confirm('Зупинити парсинг? Уже зібрані ціни лишаться в таблиці.');">
                 <input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}">
                 <button type="submit" class="btn btn-secondary" id="brandStopBtn">Зупинити парсер</button>
@@ -313,6 +320,9 @@
     }
     var our = r.our_price != null ? Number(r.our_price) : null;
     var anyShop = SITES.some(function (s) { return (r.shops || {})[s]; });
+    if (r.unfinished) {
+      return '<td class="c-competitors pmx-competitors"><span class="pmx-competitors-empty">ще не зібрано</span></td>';
+    }
     if (r.partial && !anyShop) {
       return '<td class="c-competitors pmx-competitors"><span class="pmx-competitors-empty">шукаю…</span></td>';
     }
@@ -327,7 +337,8 @@
     list.sort(function (a, b) { return a.price - b.price; });
     if (!list.length) {
       var hint = 'немає бренду в магазинах';
-      if (r.partial) hint = 'шукаю…';
+      if (r.unfinished) hint = 'ще не зібрано';
+      else if (r.partial) hint = 'шукаю…';
       else if (an.brandShops && an.dead) hint = 'немає збігу · частина сайтів не відповіла';
       else if (an.brandShops) hint = 'товар не знайдено';
       else if (an.dead) hint = 'сайти не відповіли';
@@ -356,6 +367,7 @@
 
   function rangeCell(r, an) {
     if (!parsedRow(r)) return '<td class="c-range pmx-range"><span class="parser-muted">—</span></td>';
+    if (r.unfinished) return '<td class="c-range pmx-range"><span class="parser-muted">ще не зібрано</span></td>';
     if (!an.found) return '<td class="c-range pmx-range"><span class="parser-muted">немає порівняння</span></td>';
     var our = r.our_price != null ? Number(r.our_price) : null;
     var lo = an.min, hi = an.max;
@@ -383,14 +395,17 @@
     if (r.model) meta += '<span class="pmx-tag">' + esc(r.model) + '</span>';
     if (r.option_value) meta += '<span class="pmx-tag pmx-tag--vol">' + esc(r.option_value) + '</span>';
     else if (r.ref_volume) meta += '<span class="pmx-tag pmx-tag--vol">' + esc(r.ref_volume) + '</span>';
-    if (r.partial) meta += '<span class="pmx-tag pmx-tag--pending">шукаю</span>';
+    if (r.unfinished) meta += '<span class="pmx-tag pmx-tag--pending">ще не зібрано</span>';
+    else if (r.partial) meta += '<span class="pmx-tag pmx-tag--pending">шукаю</span>';
     else if (pending) meta += '<span class="pmx-tag pmx-tag--pending">очікує</span>';
     var delta = pending || an.delta == null
       ? '<span class="pmx-delta" style="background:#f1f5f9;color:#94a3b8">—</span>'
       : '<span class="pmx-delta" style="' + deltaStyle(an.delta) + '">' + fmtPct(an.delta) + '<small>' + esc(an.minSite || r.min_site || '') + '</small></span>';
     var pos = an.position || r.position || '';
-    var posHtml = pending ? '<span class="pmx-pos pmx-pos--none">не парсився</span>'
-      : '<span class="pmx-pos ' + posClass(pos) + '" title="' + esc(an.advice || r.advice || '') + '">' + esc(pos || '—') + '</span>';
+    var posHtml = r.unfinished
+      ? '<span class="pmx-pos pmx-pos--none">ще не зібрано</span>'
+      : (pending ? '<span class="pmx-pos pmx-pos--none">не парсився</span>'
+      : '<span class="pmx-pos ' + posClass(pos) + '" title="' + esc(an.advice || r.advice || '') + '">' + esc(pos || '—') + '</span>');
     var flash = state.flash[r.id] ? ' is-live-flash' : '';
     var html = '<tr class="pmx-row' + (pending ? ' is-pending' : '') + (open ? ' is-open' : '') + flash + '" data-i="' + idx + '" data-id="' + esc(r.id) + '">' +
       '<td class="c-idx">' + (idx + 1) + '</td>' +

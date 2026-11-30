@@ -2336,6 +2336,7 @@ def parse_cards(site: SiteConfig, soup) -> list:
                 "url": url,
                 "image": _card_image(site, card),
                 "in_stock": in_stock,
+                "options": volume_choices(card),
                 "preloaded": True,
             }
         )
@@ -3348,6 +3349,61 @@ def extract_visible_price(soup) -> Optional[float]:
     return None
 
 
+def _node_price(node) -> Optional[float]:
+    if node is None:
+        return None
+    for attr in ("data-price", "data-price-value", "content"):
+        raw = node.get(attr)
+        if not raw:
+            continue
+        price = valid_price(raw)
+        if price is not None:
+            return price
+    return None
+
+
+def volume_choices(node) -> list:
+    """Розміри, які сайт показує не в назві: option у списку (Krasota) або вкладки SKU (Beautis)."""
+    if node is None:
+        return []
+    found = []
+    seen = set()
+
+    def add(text: str, price, active: bool) -> None:
+        volumes = extract_volumes(text or "")
+        if not volumes:
+            return
+        volume_raw = volumes[0]
+        key = (volume_raw, price)
+        if key in seen:
+            return
+        seen.add(key)
+        found.append({
+            "volume": format_volume(volume_raw),
+            "volume_raw": volume_raw,
+            "packaging": parse_packaging(text or ""),
+            "price": price,
+            "active": bool(active),
+            "label": (text or "")[:90],
+        })
+
+    for opt in node.select("select option"):
+        text = re.sub(r"\s+", " ", opt.get_text(" ", strip=True))
+        price = _node_price(opt)
+        if price is None:
+            match = PRICE_IN_TEXT_RE.search(text)
+            price = valid_price(match.group(1)) if match else None
+        active = opt.has_attr("selected") or "active" in (opt.get("class") or [])
+        add(text, price, active)
+    for item in node.select(".sku-tabs-header__item"):
+        label = item.select_one("a") or item
+        text = re.sub(r"\s+", " ", label.get_text(" ", strip=True))
+        price = _node_price(item.select_one("[data-price]"))
+        active = "active" in (item.get("class") or []) or item.select_one("input[checked]") is not None
+        add(text, price, active)
+    return found
+
+
 def extract_options(soup) -> list:
     options = []
     seen = set()
@@ -3387,6 +3443,17 @@ def extract_options(soup) -> list:
                 "label": text[:90],
             }
         )
+    for choice in volume_choices(soup):
+        key = (
+            choice.get("volume_raw"),
+            choice.get("packaging"),
+            choice.get("price"),
+            (choice.get("label") or "").lower(),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        options.append(choice)
     return options
 
 
@@ -3505,6 +3572,14 @@ def slug_text(url: str) -> str:
     return re.sub(r"[-_]+", " ", slug)
 
 
+def url_volume_text(url: str) -> str:
+    """Slug для обʼєму. Цифри лишаються: `slug_text` стирає 150 і 500, і 500 мл стає чужим розміром."""
+    path = urlparse(url).path
+    slug = path.rstrip("/").split("/")[-1]
+    slug = re.sub(r"\.[a-z0-9]+$", "", slug, flags=re.I)
+    return re.sub(r"[-_]+", " ", slug)
+
+
 def candidate_prefetch_score(query: str, item: dict) -> float:
     title = item.get("title") or ""
     url = item.get("url") or ""
@@ -3611,7 +3686,7 @@ def extract_product_from_page(url: str, query: str = "", preloaded: Optional[dic
     if title_volumes:
         volume_raw = title_volumes[0]
     else:
-        slug_volumes = extract_volumes(slug_text(url))
+        slug_volumes = extract_volumes(url_volume_text(url))
         if slug_volumes:
             volume_raw = slug_volumes[0]
     if not volume_raw and options:
@@ -3782,7 +3857,9 @@ def finalize_product(product: dict, query: str) -> dict:
     query_specs = extract_specs(query)
     query_volume = query_specs["volumes"][0] if query_specs["volumes"] else None
     if not product.get("volume_raw"):
-        title_volumes = extract_volumes(product.get("title") or "")
+        title_volumes = extract_volumes(product.get("title") or "") or extract_volumes(
+            url_volume_text(product.get("url") or "")
+        )
         if title_volumes:
             product["volume_raw"] = title_volumes[0]
             product["volume"] = format_volume(title_volumes[0])
@@ -4314,7 +4391,7 @@ def _preloaded_product(item: dict, query: str) -> dict:
             "price": item.get("price"),
             "url": item["url"],
             "image": item.get("image"),
-            "options": [],
+            "options": item.get("options") or [],
             "percents": specs["percents"][:4],
             "spf": specs["spf"],
             "volume_match": "unknown",
@@ -4358,6 +4435,33 @@ def _near_misses(candidates: list, limit: int = 3) -> list:
         }
         for c in candidates[:limit]
     ]
+
+
+def _confirm_missing_volume(query: str, candidates: list, *, trust_brand: bool) -> None:
+    """Одна сторінка товару, якщо ні назва, ні URL не містять мілілітрів."""
+    volumes = extract_specs(query)["volumes"]
+    if not volumes or not candidates:
+        return
+    ranked = sorted(candidates, key=lambda item: -float(item.get("match") or 0))
+    product = next(
+        (item for item in ranked if (item.get("volume_match") or "unknown") in ("unknown", "")),
+        None,
+    )
+    if product is None:
+        return
+    url = product.get("url") or ""
+    if not url or _is_search_or_listing_url(url):
+        return
+    detailed = extract_product_from_page(url, query=query)
+    if not detailed or not detailed.get("volume"):
+        return
+    product["volume"] = detailed["volume"]
+    product["volume_match"] = detailed.get("volume_match") or "unknown"
+    if detailed.get("price") is not None:
+        product["price"] = detailed["price"]
+    if detailed.get("title"):
+        product["title"] = detailed["title"]
+    product["match"] = candidate_score(query, product, trust_brand_context=trust_brand)
 
 
 def search_one_site(
@@ -4493,6 +4597,7 @@ def _search_one_site_body(
             product["match"] = candidate_score(query, product, trust_brand_context=trust_brand)
             if product["match"] > 0:
                 candidates.append(product)
+        _confirm_missing_volume(query, candidates, trust_brand=trust_brand)
     else:
         scored = sorted(unique, key=lambda item: -candidate_prefetch_score(query, item))
         picked, seen_pick = [], set()

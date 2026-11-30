@@ -47,6 +47,7 @@ def _emergency_fail(brand: str | None, message: str) -> None:
 def main() -> None:
     brand = (sys.argv[1] if len(sys.argv) > 1 else "").strip() or None
     lane = (sys.argv[2] if len(sys.argv) > 2 else "remote").strip() or "remote"
+    fresh = (sys.argv[3] if len(sys.argv) > 3 else "").strip() == "fresh"
     if lane not in ("remote", "local"):
         lane = "remote"
     try:
@@ -75,7 +76,7 @@ def main() -> None:
         raise SystemExit(1) from exc
 
     try:
-        _run_report_job(brand=brand, lane=lane)
+        _run_report_job(brand=brand, lane=lane, fresh=fresh)
     except Exception as exc:
         traceback.print_exc()
         try:
