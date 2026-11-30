@@ -229,6 +229,10 @@ LINE_DISCRIMINATORS: dict[str, tuple[str, ...]] = {
     "deto2x": ("charging", "regenetic", "hydra3"),
     "c-tetra": ("total", "moisture", "advanced"),
     "radiance": ("moisturizing", "total", "eye"),
+    "volume": ("moisture", "repair", "curl"),
+    "moisture": ("volume", "repair", "curl"),
+    "repair": ("volume", "moisture", "curl"),
+    "curl": ("volume", "moisture", "repair"),
 }
 # Групи, відсутність яких у картці означає інший товар (запит «Eye», а в картці — ні).
 REQUIRED_MODIFIER_GROUPS = {
@@ -1721,7 +1725,7 @@ def _line_token_conflict(query: str, title: str, url: str = "") -> bool:
         if tok not in LINE_DISCRIMINATORS:
             continue
         for other in LINE_DISCRIMINATORS[tok]:
-            if other in t_tokens:
+            if other in t_tokens and other not in q_tokens:
                 return True
     return False
 
@@ -2554,12 +2558,30 @@ def parse_jsonld_list(site: SiteConfig, soup) -> list:
         types = str(node.get("@type", ""))
         if "Product" not in types:
             return
-        offers = node.get("offers")
-        if isinstance(offers, list):
-            offers = offers[0] if offers else {}
-        offers = offers if isinstance(offers, dict) else {}
+        raw_offers = node.get("offers")
+        offer_list = raw_offers if isinstance(raw_offers, list) else [raw_offers]
+        offer_list = [offer for offer in offer_list if isinstance(offer, dict)]
+        sized_options = []
+        for offer in offer_list:
+            volumes = extract_volumes(str(offer.get("name") or ""))
+            price = valid_price(offer.get("price") or offer.get("lowPrice"))
+            if not volumes or price is None:
+                continue
+            sized_options.append({
+                "volume": format_volume(volumes[0]),
+                "volume_raw": volumes[0],
+                "price": price,
+                "active": False,
+                "label": clean_title(str(offer.get("name") or ""))[:90],
+                "url": offer.get("url") or "",
+            })
+        offers = offer_list[0] if offer_list else {}
         href = offers.get("url") or node.get("url") or ""
         title = clean_title(str(node.get("name") or ""))
+        if len(sized_options) == 1 and not extract_volumes(title):
+            title = sized_options[0]["label"] or title
+        elif len(sized_options) > 1 and not extract_volumes(title):
+            title = clean_title(str(node.get("name") or title))
         if not href or not title:
             return
         url = normalize_product_url(urljoin(site.base_url, href))
@@ -2573,6 +2595,7 @@ def parse_jsonld_list(site: SiteConfig, soup) -> list:
             "url": url,
             "image": pick_image_url(node.get("image")),
             "in_stock": "OutOfStock" not in availability,
+            "options": sized_options if len(sized_options) > 1 else [],
             "preloaded": True,
         })
 
@@ -3231,10 +3254,25 @@ def extract_jsonld_product(soup):
             name = item.get("name")
         offers = item.get("offers")
         offer_price = None
+        offer_name = None
         if isinstance(offers, dict):
             offer_price = offers.get("price") or offers.get("lowPrice")
+            offer_name = offers.get("name")
         elif isinstance(offers, list) and offers:
-            offer_price = offers[0].get("price") or offers[0].get("lowPrice")
+            named = [
+                offer for offer in offers
+                if isinstance(offer, dict) and extract_volumes(str(offer.get("name") or ""))
+            ]
+            chosen = named[0] if len(named) == 1 else offers[0]
+            if isinstance(chosen, dict):
+                offer_price = chosen.get("price") or chosen.get("lowPrice")
+                offer_name = chosen.get("name")
+        if (
+            offer_name
+            and extract_volumes(str(offer_name))
+            and not extract_volumes(str(item.get("name") or ""))
+        ):
+            name = str(offer_name)
         parsed = parse_price(offer_price)
         if parsed is not None:
             price = parsed
@@ -3432,6 +3470,15 @@ def volume_choices(node) -> list:
         price = _node_price(item.select_one("[data-price]"))
         active = "active" in (item.get("class") or []) or item.select_one("input[checked]") is not None
         add(text, price, active)
+    for button in node.select(".sku-list button"):
+        text = re.sub(r"\s+", " ", button.get_text(" ", strip=True))
+        sku_id = (button.get("data-sku-id") or "").strip()
+        price = None
+        if sku_id:
+            price_node = node.select_one(f".price-sku_{sku_id} .new-price, .price-sku_{sku_id}")
+            if price_node is not None:
+                price = valid_price(price_node.get_text(" ", strip=True))
+        add(text, price, "selected" in (button.get("class") or []))
     for block in node.select(".product-variation"):
         size_node = block.select_one(".product-sizes")
         text = re.sub(r"\s+", " ", size_node.get_text(" ", strip=True)) if size_node else ""
@@ -3736,6 +3783,10 @@ def extract_product_from_page(url: str, query: str = "", preloaded: Optional[dic
         slug_volumes = extract_volumes(url_volume_text(url))
         if slug_volumes:
             volume_raw = slug_volumes[0]
+    if not volume_raw and jsonld_name:
+        named = extract_volumes(jsonld_name)
+        if len(named) == 1:
+            volume_raw = named[0]
     if not volume_raw and options:
         active = next((opt for opt in options if opt.get("active")), None)
         if active:
@@ -3844,6 +3895,18 @@ def prefer_option(query: str, options: list) -> Optional[dict]:
             score += 1
         ranked.append((score, opt))
     ranked.sort(key=lambda item: item[0], reverse=True)
+    if query_volume:
+        for _score, opt in ranked:
+            vol = opt.get("volume_raw")
+            if not vol:
+                extracted = extract_volumes(
+                    " ".join(filter(None, [opt.get("volume"), opt.get("label")]))
+                )
+                vol = extracted[0] if extracted else None
+            if volumes_equal(vol, query_volume):
+                return opt
+        # Жодного розміру з запиту: не підставляти ціну «стандарт» від іншої фасовки.
+        return None
     return ranked[0][1]
 
 

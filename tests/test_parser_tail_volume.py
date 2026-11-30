@@ -291,6 +291,101 @@ def test_page_options_ignore_sizes_of_other_products():
     assert "500 мл" not in volumes
 
 
+def test_beautis_sku_list_uses_750_not_the_selected_250():
+    from bs4 import BeautifulSoup
+
+    html = """
+    <div class="product-slider-item">
+      <a href="/ua/bjorn-axen-moisture-conditioner/">
+        <div class="eng-title">Moisture Conditioner</div>
+      </a>
+      <div class="sku-list">
+        <button class="selected" data-sku-id="24223" type="button">250 мл</button>
+        <button data-sku-id="24224" type="button">750 мл</button>
+      </div>
+      <div class="prices">
+        <div class="price-sku_24223"><span class="new-price">1205 ₴</span></div>
+        <div class="price-sku_24224 hidden"><span class="new-price">3195 ₴</span></div>
+      </div>
+    </div>
+    """
+    options = cp.volume_choices(BeautifulSoup(html, "lxml"))
+    product = cp._preloaded_product(
+        {
+            "title": "Bjorn Axen Moisture Conditioner",
+            "url": "https://beautis.com.ua/ua/bjorn-axen-moisture-conditioner/",
+            "price": 1205,
+            "options": options,
+        },
+        "Bjorn Axen Volume Conditioner 750ml",
+    )
+    assert product["price"] == 3195
+    assert product["volume_match"] == "exact"
+    assert "750" in (product.get("volume") or "")
+
+
+def test_volume_conditioner_is_not_moisture_conditioner():
+    query = "Bjorn Axen Volume Conditioner Кондиціонер для об'єму волосся 113659-77 750ml"
+    title = "Зволожуючий кондиціонер для волосся Bjorn Axen Moisture Conditioner"
+    assert cp.candidate_score(query, {"title": title, "url": "https://beautis.com.ua/ua/bjorn-axen-moisture-conditioner/"}) == 0
+
+
+def test_sizeless_option_does_not_replace_the_750_price():
+    query = "Bjorn Axen Volume Conditioner 750ml"
+    merged = cp.merge_site_matches(query, [{
+        "title": "Bjorn Axen Volume Conditioner",
+        "url": "https://beautis.com.ua/ua/bjorn-axen-volume-conditioner/",
+        "price": 1205,
+        "volume": "250 мл",
+        "options": [
+            {"volume": "250 мл", "volume_raw": (250.0, "ml"), "price": 1205, "label": "250 мл"},
+            {"volume": "750 мл", "volume_raw": (750.0, "ml"), "price": 3195, "label": "750 мл"},
+        ],
+    }])
+    assert merged["price"] == 3195
+    assert "750" in (merged.get("volume") or "")
+
+
+def test_notino_offer_name_carries_the_size():
+    from bs4 import BeautifulSoup
+
+    html = """
+    <script type="application/ld+json">
+    {"@type":"Product","name":"Dermalogica Clearing Skin Wash",
+     "offers":{"@type":"Offer","name":"Dermalogica Clearing Skin Wash 250 мл","price":3050,
+               "url":"https://www.notino.ua/dermalogica/clearing-skin-wash/p-1/"}}
+    </script>
+    """
+    soup = BeautifulSoup(html, "lxml")
+    name, price, _image = cp.extract_jsonld_product(soup)
+    assert "250" in name
+    assert price == 3050
+    site = next(item for item in cp.SITES if item.name == "Notino")
+    cards = cp.parse_jsonld_list(site, soup)
+    assert cards and "250" in cards[0]["title"]
+    product = cp._preloaded_product(cards[0], f"{WASH} 500 мл")
+    assert product["volume_match"] == "mismatch"
+
+
+def test_notino_lists_each_offer_price():
+    from bs4 import BeautifulSoup
+
+    html = """
+    <script type="application/ld+json">
+    {"@type":"Product","name":"Bjorn Axen Volume Conditioner",
+     "offers":[
+       {"@type":"Offer","name":"Bjorn Axen Volume Conditioner 250 мл","price":964,"url":"https://www.notino.ua/p/250"},
+       {"@type":"Offer","name":"Bjorn Axen Volume Conditioner 750 мл","price":2014,"url":"https://www.notino.ua/p/750"}
+     ]}
+    </script>
+    """
+    site = next(item for item in cp.SITES if item.name == "Notino")
+    cards = cp.parse_jsonld_list(site, BeautifulSoup(html, "lxml"))
+    product = cp._preloaded_product(cards[0], "Bjorn Axen Volume Conditioner 750 мл")
+    assert product["price"] == 2014
+    assert product["volume_match"] == "exact"
+
+
 def test_one_card_cannot_price_two_sizes():
     url = MAKEUP
     shop = {
