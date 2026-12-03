@@ -433,20 +433,21 @@ def _repair_batch(batch_rows: list, samples_by_brand: dict, on_row=None) -> None
 
     real_queue: list[tuple] = []
     skipped_by_row: dict[int, list] = {}
-    for row in thin:
-        skipped = []
-        for site, info in (row.get("shops") or {}).items():
-            if _skipped_without_request(info):
-                if site in PRIORITY_SITES:
-                    skipped.append(site)
-                continue
-            if not _shop_needs_retry(info):
-                continue
-            if site in alive:
-                real_queue.append((id(row), row, site))
+    for row in present:
+        skipped = [
+            site
+            for site, info in (row.get("shops") or {}).items()
+            if _skipped_without_request(info)
+        ]
         if skipped:
             skipped.sort(key=_site_rank)
             skipped_by_row[id(row)] = skipped[:_RETRY_PER_ROW]
+    for row in thin:
+        for site, info in (row.get("shops") or {}).items():
+            if _skipped_without_request(info) or not _shop_needs_retry(info):
+                continue
+            if site in alive:
+                real_queue.append((id(row), row, site))
 
     real_queue = trim_retry_queue(real_queue, len(present))
     sites_for: dict[int, list] = {}
@@ -459,7 +460,7 @@ def _repair_batch(batch_rows: list, samples_by_brand: dict, on_row=None) -> None
         bucket = sites_for[key]
         if site not in bucket and len(bucket) < _RETRY_PER_ROW:
             bucket.append(site)
-    for row in thin:
+    for row in present:
         extra = skipped_by_row.get(id(row)) or []
         if not extra:
             continue

@@ -1246,6 +1246,9 @@ _HOST_SEMS: dict = {}
 _HOST_FAILS: dict = {}
 _HOST_DOWN_UNTIL: dict = {}
 _HOST_NOTE: dict = {}
+# Підряд порожній пошук при живому HTTP — це зірваний пошук, не «товару немає».
+_HOST_EMPTY_STREAK: dict = {}
+_EMPTY_STREAK_LIMIT = 3
 _HOST_WARMED: set = set()
 CARD_OOS_CLASS_RE = re.compile(
     r"outofstock|out.?of.?stock|cardisoutofstock|isoutofstock|sold.?out|outofstockfooter",
@@ -1296,6 +1299,16 @@ def _host_attempt_budget(host: str) -> int:
     return 3
 
 
+def _note_search_yield(host: str, found: bool) -> int:
+    with _HTTP_LOCK:
+        if found:
+            _HOST_EMPTY_STREAK[host] = 0
+            return 0
+        streak = _HOST_EMPTY_STREAK.get(host, 0) + 1
+        _HOST_EMPTY_STREAK[host] = streak
+        return streak
+
+
 def release_host_pressure() -> None:
     """Зняти паузу, «завис» і пропуски. Cookie і прогрів лишаються — інакше наступна пачка знову ловить 403."""
     with _HTTP_LOCK:
@@ -1311,6 +1324,7 @@ def reset_host_state() -> None:
     with _HTTP_LOCK:
         _HOST_WARMED.clear()
         _HOST_COOKIES.clear()
+        _HOST_EMPTY_STREAK.clear()
 
 
 def _bounded_io(fn, sem):
@@ -4650,13 +4664,14 @@ def _search_one_site_body(
             "status": "unavailable",
             "reason": note or "сайт не відповів",
         }
+    host = urlparse(site.base_url).netloc
     if not raw_results:
         # Порожній список після збоїв хоста — це не «товару немає», а зірваний пошук.
-        host = urlparse(site.base_url).netloc
         note = _HOST_NOTE.get(host)
+        streak = _note_search_yield(host, False)
         with _HTTP_LOCK:
             cooling = time.time() < _HOST_DOWN_UNTIL.get(host, 0.0) or _HOST_FAILS.get(host, 0) >= 3
-        if note or cooling:
+        if note or cooling or streak >= _EMPTY_STREAK_LIMIT:
             return {
                 "site": site.name,
                 "status": "unavailable",
@@ -4667,6 +4682,7 @@ def _search_one_site_body(
             "status": "not_found",
             "reason": "товар не знайдено в пошуку",
         }
+    _note_search_yield(host, True)
 
     unique, seen = [], set()
     for item in raw_results:

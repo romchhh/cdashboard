@@ -1640,22 +1640,6 @@ BRAND_CHUNK_SIZE = 30
 BRAND_WAVE_PAUSE_SEC = 20.0
 BRAND_JOB_BUDGET_SEC = 100 * 60
 _DEAD_SHOP_STATUSES = frozenset({"unavailable", "error"})
-# Ці магазини дають більшість цін. Якщо вони не відповіли і збігів немає —
-# товар ще не зібраний, навіть коли решта сайтів написала «не знайдено».
-_MUST_ANSWER_SHOPS = frozenset({
-    "Kosmetolog",
-    "Beautis",
-    "Krasota.shop",
-    "Makeup",
-    "Dermal Cosmetics",
-    "Pleka",
-    "Laserhouse",
-    "VBeauty",
-    "Bonvivant",
-    "Japan Shampoo",
-    "The Beauty Room",
-    "Notino",
-})
 _UNANSWERED_REASON_BITS = ("завис", "пропущено", "не відповів", "повільно")
 
 
@@ -1667,39 +1651,40 @@ def _shop_unanswered(info: dict) -> bool:
     return any(bit in reason for bit in _UNANSWERED_REASON_BITS)
 
 
-def row_shop_coverage_failed(row: dict) -> bool:
-    """Збігів немає, а пошук зірвався — товар ще не зібраний і піде в наступну хвилю."""
+# Скільки живих проходів даємо зірваним магазинам, перш ніж закрити товар і йти далі.
+PARSE_ATTEMPTS = 2
+
+
+def row_has_unanswered_shop(row: dict) -> bool:
     shops = row.get("shops") if isinstance(row, dict) else None
-    if not isinstance(shops, dict) or not shops:
+    if not isinstance(shops, dict):
         return False
-    statuses = []
-    priority_missed = False
-    dead = 0
-    for site, info in shops.items():
-        if not isinstance(info, dict):
-            continue
-        status = str(info.get("status") or "")
-        statuses.append(status)
-        if status == "match":
-            return False
-        if _shop_unanswered(info):
-            dead += 1
-            if site in _MUST_ANSWER_SHOPS:
-                priority_missed = True
-    if not statuses:
+    return any(_shop_unanswered(info) for info in shops.values() if isinstance(info, dict))
+
+
+def row_shop_coverage_failed(row: dict) -> bool:
+    """Магазин не відповів — товар ще в черзі, але не довше ніж PARSE_ATTEMPTS проходів."""
+    if not isinstance(row, dict) or not row.get("shops"):
         return False
-    if priority_missed:
-        return True
-    return dead >= 3
+    if not row_has_unanswered_shop(row):
+        return False
+    try:
+        attempts = int(row.get("attempts") or 0)
+    except (TypeError, ValueError):
+        attempts = 0
+    return attempts < PARSE_ATTEMPTS
 
 
 def mark_row_coverage_state(row: dict) -> dict:
-    """Якщо прогін лише впав по таймаутах — рядок лишається незавершеним для UI і resume."""
+    """Зірваний магазин лишає рядок у черзі. Після ліміту спроб рядок закривається і список іде далі."""
     if not isinstance(row, dict):
         return row
     if row_shop_coverage_failed(row):
         row["partial"] = True
         row["unfinished"] = True
+    elif row.get("shops"):
+        row["partial"] = False
+        row["unfinished"] = False
     return row
 
 
@@ -1738,6 +1723,7 @@ def products_for_brand_run(
     fresh: bool = False,
     chunk_size: int | None = BRAND_CHUNK_SIZE,
     rotate_chunks: bool | None = None,
+    restart_if_complete: bool = True,
 ) -> tuple[list[dict], int]:
     """Повертає (хвиля що парсити, скільки вже зібрано попереду).
 
@@ -1752,6 +1738,8 @@ def products_for_brand_run(
     else:
         pending = pending_brand_products(brand, items)
         if not pending:
+            if not restart_if_complete:
+                return [], len(items)
             pending = list(items)
             offset = 0
         elif len(pending) < len(items):
@@ -2279,9 +2267,20 @@ def build_merged_brand_report(
         if pid is None:
             continue
         if pid in fresh_by_id:
-            row = mark_row_coverage_state(
-                {k: v for k, v in fresh_by_id[pid].items() if k != "raw"}
-            )
+            row = {k: v for k, v in fresh_by_id[pid].items() if k != "raw"}
+            prev = prev_by_id.get(pid)
+            if isinstance(prev, dict):
+                try:
+                    kept = int(prev.get("attempts") or 0)
+                except (TypeError, ValueError):
+                    kept = 0
+                try:
+                    current = int(row.get("attempts") or 0)
+                except (TypeError, ValueError):
+                    current = 0
+                if kept or current:
+                    row["attempts"] = max(kept, current)
+            row = mark_row_coverage_state(row)
             merged.append(row)
             seen.add(pid)
         elif pid in prev_by_id:
@@ -2646,29 +2645,51 @@ def _run_report_job(*, brand: str | None = None, lane: str = "remote", fresh: bo
         _schedule_night_chain()
 
     def _persist_wave(report: dict) -> dict:
+        fresh_ids = {
+            row.get("id")
+            for row in (report.get("rows") or [])
+            if isinstance(row, dict) and row.get("id") is not None
+        }
+        fresh_ids |= {str(item) for item in fresh_ids}
         merged = _merged_report(report, partial=True)
         for row in merged.get("rows") or []:
-            if isinstance(row, dict):
-                mark_row_coverage_state(row)
+            if not isinstance(row, dict):
+                continue
+            if row.get("id") in fresh_ids or str(row.get("id")) in fresh_ids:
+                if row_has_unanswered_shop(row):
+                    try:
+                        attempts = int(row.get("attempts") or 0)
+                    except (TypeError, ValueError):
+                        attempts = 0
+                    row["attempts"] = attempts + 1
+            mark_row_coverage_state(row)
         try:
             _persist_report(merged)
         except Exception:
             logger.exception("Failed to persist brand wave")
         return merged
 
+    def _seal_stalled(ids: set) -> None:
+        """Ці SKU вже питали двічі і магазини мовчать. Закрити їх і брати наступні."""
+        report = load_brand_report(brand) or {"rows": [], "total": len(full_catalog)}
+        wanted = set(ids) | {str(item) for item in ids}
+        for row in report.get("rows") or []:
+            if not isinstance(row, dict):
+                continue
+            if row.get("id") in wanted or str(row.get("id")) in wanted:
+                row["attempts"] = PARSE_ATTEMPTS
+                mark_row_coverage_state(row)
+        _persist_report(report)
+
     def _accept_report(report: dict) -> bool:
         """True — job завершено. False — у бренда ще є SKU, беремо наступну хвилю."""
-        if report.get("partial"):
-            _finalize_partial_saved(
-                report,
-                cancelled=True,
-                resume=bool(brand),
-                at_front=True,
-            )
-            return True
         if not brand:
-            _finalize_ok(report)
+            if report.get("partial"):
+                _finalize_partial_saved(report, cancelled=True)
+            else:
+                _finalize_ok(report)
             return True
+        # Часткова хвиля не зупиняє бренд: зберегли і беремо наступні SKU.
         saved = _persist_wave(report)
         if not brand_still_has_unfinished(brand, full_catalog, saved):
             _finalize_ok(saved)
@@ -2680,6 +2701,7 @@ def _run_report_job(*, brand: str | None = None, lane: str = "remote", fresh: bo
     wave_index = 0
     wave_fresh = bool(fresh)
     last_wave_ids: tuple | None = None
+    stall_hits = 0
     while True:
         if brand:
             job_catalog, resume_offset = products_for_brand_run(
@@ -2688,6 +2710,7 @@ def _run_report_job(*, brand: str | None = None, lane: str = "remote", fresh: bo
                 fresh=wave_fresh,
                 chunk_size=BRAND_CHUNK_SIZE,
                 rotate_chunks=True,
+                restart_if_complete=False,
             )
             wave_fresh = False
             ids = {p.get("id") for p in job_catalog if p.get("id") is not None}
@@ -2696,21 +2719,42 @@ def _run_report_job(*, brand: str | None = None, lane: str = "remote", fresh: bo
                 _finalize_ok(load_brand_report(brand) or {"rows": [], "total": len(full_catalog)})
                 return
             if last_wave_ids is not None and wave_ids == last_wave_ids:
+                stall_hits += 1
+                if stall_hits >= PARSE_ATTEMPTS:
+                    append_parse_event(
+                        level="warn",
+                        kind="job",
+                        brand=brand,
+                        message=(
+                            f"«{brand}»: {len(wave_ids)} SKU уже питали двічі, "
+                            "закриваю їх і переходжу до наступних"
+                        ),
+                    )
+                    try:
+                        _seal_stalled(set(wave_ids))
+                    except Exception:
+                        logger.exception("Failed to seal stalled brand wave")
+                        _finalize_partial_saved(
+                            load_brand_report(brand) or {"rows": []},
+                            resume=True,
+                            at_front=True,
+                        )
+                        return
+                    last_wave_ids = None
+                    stall_hits = 0
+                    continue
                 append_parse_event(
-                    level="warn",
+                    level="info",
                     kind="job",
                     brand=brand,
                     message=(
-                        f"«{brand}»: хвиля не зрушила {len(wave_ids)} SKU"
-                        " — магазини ще не відповідають, бренд знову в черзі"
+                        f"«{brand}»: ті самі {len(wave_ids)} SKU ще без відповіді, "
+                        "пауза і ще один прохід"
                     ),
                 )
-                _finalize_partial_saved(
-                    load_brand_report(brand) or {"rows": []},
-                    resume=True,
-                    at_front=False,
-                )
-                return
+                time.sleep(max(BRAND_WAVE_PAUSE_SEC, 45.0))
+            else:
+                stall_hits = 0
             last_wave_ids = wave_ids
             if wave_index and time.monotonic() - wave_clock > BRAND_JOB_BUDGET_SEC:
                 append_parse_event(

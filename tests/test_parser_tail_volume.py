@@ -94,6 +94,11 @@ def test_finished_brand_parses_again(monkeypatch):
     pending, offset = ps.products_for_brand_run("Atache", items, fresh=False)
     assert offset == 0
     assert len(pending) == 3
+    wave, wave_offset = ps.products_for_brand_run(
+        "Atache", items, fresh=False, restart_if_complete=False,
+    )
+    assert wave == []
+    assert wave_offset == 3
 
 
 def test_timeout_puts_the_brand_back_first(monkeypatch):
@@ -153,7 +158,7 @@ def test_all_timeouts_count_as_unfinished():
     assert ps.row_search_finished(row) is False
 
 
-def test_mixed_shops_are_finished():
+def test_unanswered_shop_stays_open_until_the_second_pass():
     import web.parser_service as ps
 
     row = {
@@ -164,7 +169,13 @@ def test_mixed_shops_are_finished():
             "C": {"status": "not_found"},
         },
     }
-    assert ps.row_shop_coverage_failed(row) is False
+    assert ps.row_shop_coverage_failed(row)
+    ps.mark_row_coverage_state(row)
+    assert row["unfinished"] is True
+    assert ps.row_search_finished(row) is False
+    row["attempts"] = ps.PARSE_ATTEMPTS
+    ps.mark_row_coverage_state(row)
+    assert row["unfinished"] is False
     assert ps.row_search_finished(row) is True
 
 

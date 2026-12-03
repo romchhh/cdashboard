@@ -386,6 +386,25 @@ def test_catalog_goes_in_batches_of_20(monkeypatch):
     assert resets == [20, 40]
 
 
+def test_repeated_empty_search_is_a_missed_shop_not_a_miss(monkeypatch):
+    cp.reset_host_state()
+    site = cp.SiteConfig(
+        name="Makeup",
+        base_url="https://makeup.example",
+        search_url_patterns=["https://makeup.example/search?q={q}"],
+    )
+    monkeypatch.setattr(cp, "site_carries_brand", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(cp, "find_search_results", lambda *_args, **_kwargs: [])
+    first = cp._search_one_site_body(site, "Atache Cream 50 ml")
+    second = cp._search_one_site_body(site, "Atache Serum 30 ml")
+    third = cp._search_one_site_body(site, "Atache Mask 100 ml")
+    cp.reset_host_state()
+    assert first["status"] == "not_found"
+    assert second["status"] == "not_found"
+    assert third["status"] == "unavailable"
+    assert "не відповів" in (third.get("reason") or "")
+
+
 def test_release_host_pressure_keeps_shop_cookies():
     cp.reset_host_state()
     cp._HOST_COOKIES["makeup.example"] = "a=1"
