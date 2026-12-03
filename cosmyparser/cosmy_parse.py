@@ -4976,8 +4976,6 @@ def search_all(
     reset_site_strikes()
     hits = []
     misses = []
-    # «Завис» з попереднього SKU не має викреслювати магазин для решти бренду.
-    reset_hung_sites()
     # None — чекаємо всі магазини. Число — лише повторний вузький прохід.
     limit = deadline if deadline and deadline > 0 else None
 

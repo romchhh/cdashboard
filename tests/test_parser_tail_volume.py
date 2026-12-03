@@ -168,6 +168,37 @@ def test_mixed_shops_are_finished():
     assert ps.row_search_finished(row) is True
 
 
+def test_missed_priority_shop_is_not_a_finished_miss():
+    import web.parser_service as ps
+
+    row = {
+        "id": 8,
+        "shops": {
+            "Makeup": {"status": "unavailable", "reason": "магазин завис під час запиту"},
+            "ShopB": {"status": "not_found"},
+            "ShopC": {"status": "not_found"},
+        },
+    }
+    assert ps.row_shop_coverage_failed(row)
+    ps.mark_row_coverage_state(row)
+    assert row["unfinished"] is True
+
+
+def test_real_not_found_stays_finished():
+    import web.parser_service as ps
+
+    row = {
+        "id": 9,
+        "shops": {
+            "Makeup": {"status": "not_found", "reason": "товар не знайдено в пошуку"},
+            "Beautis": {"status": "not_found"},
+            "ShopC": {"status": "not_found"},
+        },
+    }
+    assert ps.row_shop_coverage_failed(row) is False
+    assert ps.row_search_finished(row) is True
+
+
 def test_brand_still_has_unfinished_after_chunk(monkeypatch):
     import web.parser_service as ps
 

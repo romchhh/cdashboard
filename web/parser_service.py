@@ -1640,24 +1640,57 @@ BRAND_CHUNK_SIZE = 30
 BRAND_WAVE_PAUSE_SEC = 20.0
 BRAND_JOB_BUDGET_SEC = 100 * 60
 _DEAD_SHOP_STATUSES = frozenset({"unavailable", "error"})
+# Ці магазини дають більшість цін. Якщо вони не відповіли і збігів немає —
+# товар ще не зібраний, навіть коли решта сайтів написала «не знайдено».
+_MUST_ANSWER_SHOPS = frozenset({
+    "Kosmetolog",
+    "Beautis",
+    "Krasota.shop",
+    "Makeup",
+    "Dermal Cosmetics",
+    "Pleka",
+    "Laserhouse",
+    "VBeauty",
+    "Bonvivant",
+    "Japan Shampoo",
+    "The Beauty Room",
+    "Notino",
+})
+_UNANSWERED_REASON_BITS = ("завис", "пропущено", "не відповів", "повільно")
+
+
+def _shop_unanswered(info: dict) -> bool:
+    status = str(info.get("status") or "")
+    if status in _DEAD_SHOP_STATUSES:
+        return True
+    reason = str(info.get("reason") or "")
+    return any(bit in reason for bit in _UNANSWERED_REASON_BITS)
 
 
 def row_shop_coverage_failed(row: dict) -> bool:
-    """Усі (або майже всі) магазини не відповіли, збігів немає — це ще не зібраний товар."""
+    """Збігів немає, а пошук зірвався — товар ще не зібраний і піде в наступну хвилю."""
     shops = row.get("shops") if isinstance(row, dict) else None
     if not isinstance(shops, dict) or not shops:
         return False
-    statuses = [
-        str(info.get("status") or "")
-        for info in shops.values()
-        if isinstance(info, dict)
-    ]
+    statuses = []
+    priority_missed = False
+    dead = 0
+    for site, info in shops.items():
+        if not isinstance(info, dict):
+            continue
+        status = str(info.get("status") or "")
+        statuses.append(status)
+        if status == "match":
+            return False
+        if _shop_unanswered(info):
+            dead += 1
+            if site in _MUST_ANSWER_SHOPS:
+                priority_missed = True
     if not statuses:
         return False
-    if any(status == "match" for status in statuses):
-        return False
-    dead = sum(1 for status in statuses if status in _DEAD_SHOP_STATUSES)
-    return dead > 0 and dead >= max(3, int(len(statuses) * 0.5 + 0.999))
+    if priority_missed:
+        return True
+    return dead >= 3
 
 
 def mark_row_coverage_state(row: dict) -> dict:
@@ -1706,10 +1739,10 @@ def products_for_brand_run(
     chunk_size: int | None = BRAND_CHUNK_SIZE,
     rotate_chunks: bool | None = None,
 ) -> tuple[list[dict], int]:
-    """Повертає (чанк що парсити, скільки вже зібрано попереду).
+    """Повертає (хвиля що парсити, скільки вже зібрано попереду).
 
-    У нічній ротації великий бренд ріжеться на BRAND_CHUNK_SIZE:
-    40 → інший бренд → знову 40. Без ротації (ручний прогін) — увесь pending.
+    rotate_chunks ріже pending на BRAND_CHUNK_SIZE. Job сам крутить хвилі
+    одного бренду, поки список не закінчиться.
     """
     if not items:
         return [], 0
@@ -2446,7 +2479,7 @@ def _run_report_job(*, brand: str | None = None, lane: str = "remote", fresh: bo
             if isinstance(row, dict):
                 mark_row_coverage_state(row)
         if brand and brand_still_has_unfinished(brand, full_catalog, report):
-            _finalize_partial_saved(report, resume=True, at_front=False)
+            _finalize_partial_saved(report, resume=True, at_front=True)
             return
         try:
             _persist_report(report)
@@ -2646,6 +2679,7 @@ def _run_report_job(*, brand: str | None = None, lane: str = "remote", fresh: bo
     wave_clock = time.monotonic()
     wave_index = 0
     wave_fresh = bool(fresh)
+    last_wave_ids: tuple | None = None
     while True:
         if brand:
             job_catalog, resume_offset = products_for_brand_run(
@@ -2657,9 +2691,27 @@ def _run_report_job(*, brand: str | None = None, lane: str = "remote", fresh: bo
             )
             wave_fresh = False
             ids = {p.get("id") for p in job_catalog if p.get("id") is not None}
+            wave_ids = tuple(p.get("id") for p in job_catalog)
             if not job_catalog:
                 _finalize_ok(load_brand_report(brand) or {"rows": [], "total": len(full_catalog)})
                 return
+            if last_wave_ids is not None and wave_ids == last_wave_ids:
+                append_parse_event(
+                    level="warn",
+                    kind="job",
+                    brand=brand,
+                    message=(
+                        f"«{brand}»: хвиля не зрушила {len(wave_ids)} SKU"
+                        " — магазини ще не відповідають, бренд знову в черзі"
+                    ),
+                )
+                _finalize_partial_saved(
+                    load_brand_report(brand) or {"rows": []},
+                    resume=True,
+                    at_front=False,
+                )
+                return
+            last_wave_ids = wave_ids
             if wave_index and time.monotonic() - wave_clock > BRAND_JOB_BUDGET_SEC:
                 append_parse_event(
                     level="warn",
