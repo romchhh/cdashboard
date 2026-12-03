@@ -321,7 +321,7 @@
     var our = r.our_price != null ? Number(r.our_price) : null;
     var anyShop = SITES.some(function (s) { return (r.shops || {})[s]; });
     if (r.unfinished) {
-      return '<td class="c-competitors pmx-competitors"><span class="pmx-competitors-empty">ще не зібрано</span></td>';
+      return '<td class="c-competitors pmx-competitors"><span class="pmx-competitors-empty">ще не парсилось</span></td>';
     }
     if (r.partial && !anyShop) {
       return '<td class="c-competitors pmx-competitors"><span class="pmx-competitors-empty">шукаю…</span></td>';
@@ -337,7 +337,7 @@
     list.sort(function (a, b) { return a.price - b.price; });
     if (!list.length) {
       var hint = 'немає бренду в магазинах';
-      if (r.unfinished) hint = 'ще не зібрано';
+      if (r.unfinished) hint = 'ще не парсилось';
       else if (r.partial) hint = 'шукаю…';
       else if (an.brandShops && an.dead) hint = 'немає збігу · частина сайтів не відповіла';
       else if (an.brandShops) hint = 'товар не знайдено';
@@ -367,7 +367,7 @@
 
   function rangeCell(r, an) {
     if (!parsedRow(r)) return '<td class="c-range pmx-range"><span class="parser-muted">—</span></td>';
-    if (r.unfinished) return '<td class="c-range pmx-range"><span class="parser-muted">ще не зібрано</span></td>';
+    if (r.unfinished) return '<td class="c-range pmx-range"><span class="parser-muted">ще не парсилось</span></td>';
     if (!an.found) return '<td class="c-range pmx-range"><span class="parser-muted">немає порівняння</span></td>';
     var our = r.our_price != null ? Number(r.our_price) : null;
     var lo = an.min, hi = an.max;
@@ -395,7 +395,7 @@
     if (r.model) meta += '<span class="pmx-tag">' + esc(r.model) + '</span>';
     if (r.option_value) meta += '<span class="pmx-tag pmx-tag--vol">' + esc(r.option_value) + '</span>';
     else if (r.ref_volume) meta += '<span class="pmx-tag pmx-tag--vol">' + esc(r.ref_volume) + '</span>';
-    if (r.unfinished) meta += '<span class="pmx-tag pmx-tag--pending">ще не зібрано</span>';
+    if (r.unfinished) meta += '<span class="pmx-tag pmx-tag--pending">ще не парсилось</span>';
     else if (r.partial) meta += '<span class="pmx-tag pmx-tag--pending">шукаю</span>';
     else if (pending) meta += '<span class="pmx-tag pmx-tag--pending">очікує</span>';
     var delta = pending || an.delta == null
@@ -403,7 +403,7 @@
       : '<span class="pmx-delta" style="' + deltaStyle(an.delta) + '">' + fmtPct(an.delta) + '<small>' + esc(an.minSite || r.min_site || '') + '</small></span>';
     var pos = an.position || r.position || '';
     var posHtml = r.unfinished
-      ? '<span class="pmx-pos pmx-pos--none">ще не зібрано</span>'
+      ? '<span class="pmx-pos pmx-pos--none">ще не парсилось</span>'
       : (pending ? '<span class="pmx-pos pmx-pos--none">не парсився</span>'
       : '<span class="pmx-pos ' + posClass(pos) + '" title="' + esc(an.advice || r.advice || '') + '">' + esc(pos || '—') + '</span>');
     var flash = state.flash[r.id] ? ' is-live-flash' : '';
@@ -447,25 +447,27 @@
     };
     var rows = list.map(function (x) {
       var i = x.info, st = x.st;
-      var rcls = cls[st] || 's-unav';
+      var pendingDead = !!r.unfinished && !!DEAD[st];
+      var label = pendingDead ? 'ще не парсилось' : (STATUS_LABEL[st] || st);
+      var rcls = pendingDead ? 's-unav' : (cls[st] || 's-unav');
       var near = (i.near || []).filter(function (n) { return n && n.title && n.title !== i.title; }).slice(0, 2)
         .map(function (n) { return (n.url ? '<a href="' + esc(n.url) + '" target="_blank" rel="noopener">' + esc(n.title) + '</a>' : esc(n.title)) + (n.price ? ' — ' + fmtPrice(n.price) + ' ₴' : '') + (n.match != null ? ' (' + Math.round(n.match * 100) + '%)' : ''); });
-      var titleHtml = i.title ? (i.url ? '<a href="' + esc(i.url) + '" target="_blank" rel="noopener">' + esc(i.title) + '</a>' : esc(i.title)) : '<span class="parser-muted">' + esc(i.reason || '—') + '</span>';
+      var titleHtml = i.title ? (i.url ? '<a href="' + esc(i.url) + '" target="_blank" rel="noopener">' + esc(i.title) + '</a>' : esc(i.title)) : '<span class="parser-muted">' + esc(pendingDead ? 'ще не парсилось' : (i.reason || '—')) + '</span>';
       var small = [];
       if (st !== (i.status || '') && (i.status || '') === 'match') {
         small.push(st === 'odd_price'
           ? 'відсіяно: ціна поза ±65% від нашої'
           : 'відсіяно: слабкий score збігу');
       }
-      if (i.note) small.push(esc(i.note));
+      if (!pendingDead && i.note) small.push(esc(i.note));
       if (i.volume) small.push('обʼєм ' + esc(i.volume));
       if (near.length) small.push('схожі: ' + near.join(' · '));
-      if (i.title && i.reason && st !== 'match') small.push(esc(i.reason));
+      if (!pendingDead && i.title && i.reason && st !== 'match') small.push(esc(i.reason));
       var m = i.match != null ? Math.round(i.match * 100) : null;
       var confColor = m == null ? '#cbd5e1' : (m >= 80 ? '#22c55e' : (m >= 60 ? '#f59e0b' : '#ef4444'));
       var dp = i.diff_pct != null && st === 'match' ? ' <span style="font-size:.66rem;color:#64748b">' + fmtPct(i.diff_pct, 0) + '</span>' : '';
       return '<div class="pmx-drow ' + rcls + '"><span class="d-shop">' + esc(x.site) + '</span>' +
-        '<span class="d-badge" style="' + (badge[st] || 'background:#fef9c3;color:#a16207') + '">' + esc(STATUS_LABEL[st] || st) + '</span>' +
+        '<span class="d-badge" style="' + (pendingDead ? 'background:#f1f5f9;color:#64748b' : (badge[st] || 'background:#fef9c3;color:#a16207')) + '">' + esc(label) + '</span>' +
         '<div class="d-title">' + titleHtml + (small.length ? '<small>' + small.join(' · ') + '</small>' : '') + '</div>' +
         '<div class="pmx-conf-wrap">' + (m != null ? m + '%<div class="pmx-conf"><i style="width:' + m + '%;background:' + confColor + '"></i></div>' : '') + '</div>' +
         '<span class="d-price">' + (i.price != null ? fmtPrice(i.price) + ' ₴' + dp : '—') + '</span></div>';

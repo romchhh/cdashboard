@@ -155,14 +155,17 @@ def aggregate_history_granularity(
             if week_start.month == week_end.month
             else f"{week_start.strftime('%d.%m')}–{week_end.strftime('%d.%m.%y')}"
         )
+        stock = last.get("stock")
+        frozen = last.get("frozen")
         merged.append(
             {
                 "date": week_start,
                 "date_label": label,
                 "sales": int(sum(int(x.get("sales") or 0) for x in items)),
                 "revenue": round(sum(float(x.get("revenue") or 0) for x in items), 2),
-                "stock": int(last.get("stock") or 0),
-                "frozen": round(float(last.get("frozen") or 0), 2),
+                "stock": None if stock is None else int(stock),
+                "frozen": None if frozen is None else round(float(frozen), 2),
+                "has_warehouse_snapshot": bool(snap_items),
             }
         )
     return merged
@@ -189,11 +192,13 @@ def _merge_crm_daily_sales_into_history(
 
     all_dates = sorted(set(by_date) | set(crm_by_day))
     merged: list[dict] = []
-    last_stock = 0
-    last_frozen = 0.0
+    last_stock: int | None = None
+    last_frozen: float | None = None
+    seen_snapshot = False
     for day in all_dates:
         snap = by_date.get(day)
         if snap is not None:
+            seen_snapshot = True
             last_stock = int(snap.get("stock") or 0)
             last_frozen = float(snap.get("frozen") or 0)
             row = {
@@ -205,12 +210,13 @@ def _merge_crm_daily_sales_into_history(
                 "has_warehouse_snapshot": True,
             }
         else:
+            # До першого зрізу складу не вигадуємо рівну лінію на місяці CRM-продажів.
             row = {
                 "date": day,
                 "sales": 0,
-                "stock": last_stock,
+                "stock": last_stock if seen_snapshot else None,
                 "revenue": 0.0,
-                "frozen": last_frozen,
+                "frozen": last_frozen if seen_snapshot else None,
                 "has_warehouse_snapshot": False,
             }
         crm = crm_by_day.get(day)
@@ -240,8 +246,8 @@ def _impute_spurious_zero_snapshots(rows: list[dict]) -> list[dict]:
     if not rows:
         return rows
     out: list[dict] = []
-    prev_stock = 0
-    prev_frozen = 0.0
+    prev_stock: int | None = None
+    prev_frozen: float | None = None
     for i, row in enumerate(rows):
         r = dict(row)
         if r.get("has_warehouse_snapshot"):
@@ -250,7 +256,7 @@ def _impute_spurious_zero_snapshots(rows: list[dict]) -> list[dict]:
             if (
                 stock == 0
                 and frozen == 0
-                and (prev_stock > 0 or prev_frozen > 0)
+                and ((prev_stock or 0) > 0 or (prev_frozen or 0) > 0)
                 and _future_has_inventory_snapshot(rows, i)
             ):
                 r["stock"] = prev_stock
@@ -258,7 +264,7 @@ def _impute_spurious_zero_snapshots(rows: list[dict]) -> list[dict]:
             else:
                 prev_stock = stock
                 prev_frozen = frozen
-        else:
+        elif prev_stock is not None or prev_frozen is not None:
             r["stock"] = prev_stock
             r["frozen"] = prev_frozen
         out.append(r)
@@ -266,7 +272,7 @@ def _impute_spurious_zero_snapshots(rows: list[dict]) -> list[dict]:
 
 
 def _densify_daily_history(rows: list[dict]) -> list[dict]:
-    """Усі календарні дні між першою і останньою датою (залишок/заморожено — carry-forward)."""
+    """Усі календарні дні між першою і останньою датою (залишок/заморожено — carry-forward після зрізу)."""
     if not rows:
         return rows
     ordered = sorted(rows, key=lambda x: x["date"])
@@ -291,50 +297,20 @@ def _densify_daily_history(rows: list[dict]) -> list[dict]:
             last = dict(by_date[d])
             dense.append(last)
         elif last is not None:
+            stock = last.get("stock")
+            frozen = last.get("frozen")
             dense.append(
                 {
                     "date": d,
                     "sales": 0,
                     "revenue": 0.0,
-                    "stock": int(last.get("stock") or 0),
-                    "frozen": float(last.get("frozen") or 0),
+                    "stock": None if stock is None else int(stock),
+                    "frozen": None if frozen is None else float(frozen),
                     "has_warehouse_snapshot": False,
                 }
             )
         d += timedelta(days=1)
     return dense
-
-
-def _backfill_leading_inventory(rows: list[dict]) -> list[dict]:
-    """Поки зрізу ще не було, не малювати склад нулем: тримати перший відомий рівень.
-
-    Інакше графік стартує з 0 і різко стрибає в день, коли збір історії нарешті почався.
-    Продажі та виручка цих днів не чіпаємо.
-    """
-    first_stock = 0
-    first_frozen = 0.0
-    first_idx = None
-    for i, row in enumerate(rows):
-        stock = int(row.get("stock") or 0)
-        frozen = float(row.get("frozen") or 0)
-        if stock > 0 or frozen > 0:
-            first_stock = stock
-            first_frozen = frozen
-            first_idx = i
-            break
-    if first_idx is None or first_idx == 0:
-        return rows
-    out: list[dict] = []
-    for i, row in enumerate(rows):
-        if i >= first_idx:
-            out.append(row)
-            continue
-        carried = dict(row)
-        carried["stock"] = first_stock
-        carried["frozen"] = first_frozen
-        carried["has_warehouse_snapshot"] = False
-        out.append(carried)
-    return out
 
 
 def apply_live_inventory_levels(
@@ -343,37 +319,43 @@ def apply_live_inventory_levels(
     stock: int,
     frozen: float,
 ) -> list[dict]:
-    """Якщо в зрізах немає залишку чи замороженого — тримати поточний рівень каталогу.
+    """Якщо зрізів складу немає — показати поточний рівень лише на останній точці.
 
-    Продажі й виручка приходять з CRM і без цього малюються, а склад лишається на нулі.
+    Не розтягувати одну цифру з карток на весь CRM-горизонт: це малює рівні лінії
+    на місяці вперед і назад. Продажі/виручка не чіпаємо.
     """
     if not rows:
         return rows
     live_stock = int(stock or 0)
     live_frozen = float(frozen or 0)
-    has_stock = any(int(row.get("stock") or 0) > 0 for row in rows)
-    has_frozen = any(float(row.get("frozen") or 0) > 0 for row in rows)
-    if (has_stock or live_stock <= 0) and (has_frozen or live_frozen <= 0):
+    has_stock = any(row.get("stock") is not None and int(row.get("stock") or 0) > 0 for row in rows)
+    has_frozen = any(row.get("frozen") is not None and float(row.get("frozen") or 0) > 0 for row in rows)
+
+    if has_stock and not has_frozen and live_frozen > 0 and live_stock > 0:
+        out = []
+        for row in rows:
+            item = dict(row)
+            row_stock = item.get("stock")
+            if row_stock is not None:
+                item["frozen"] = round(live_frozen * int(row_stock) / live_stock, 2)
+            out.append(item)
+        return out
+
+    if has_stock and has_frozen:
         return rows
-    out: list[dict] = []
-    for row in rows:
-        item = dict(row)
-        if not has_stock and live_stock > 0:
-            item["stock"] = live_stock
-        if not has_frozen and live_frozen > 0:
-            row_stock = int(item.get("stock") or 0)
-            if has_stock and live_stock > 0:
-                item["frozen"] = round(live_frozen * row_stock / live_stock, 2)
-            else:
-                item["frozen"] = round(live_frozen, 2)
-        out.append(item)
+
+    out = [dict(row) for row in rows]
+    last = out[-1]
+    if not has_stock and live_stock > 0:
+        last["stock"] = live_stock
+    if not has_frozen and live_frozen > 0:
+        last["frozen"] = round(live_frozen, 2)
     return out
 
 
 def _finalize_warehouse_history_series(rows: list[dict]) -> list[dict]:
     rows = _impute_spurious_zero_snapshots(rows)
-    rows = _densify_daily_history(rows)
-    return _backfill_leading_inventory(rows)
+    return _densify_daily_history(rows)
 
 
 async def get_brand_sales_history(brand_id: int, days: int = 90) -> list[dict]:
@@ -447,6 +429,12 @@ async def collect_daily_sales_snapshot() -> None:
         records_added = 0
 
         for product in products:
+            sales_qty = product.sales_qty_1d or 0
+            revenue = None
+            price = product.selling_price_catalog or product.selling_price_order
+            if sales_qty and price:
+                revenue = sales_qty * price
+
             existing = await session.execute(
                 select(ProductSalesHistory).where(
                     and_(
@@ -456,26 +444,19 @@ async def collect_daily_sales_snapshot() -> None:
                     )
                 )
             )
-            if existing.scalar_one_or_none():
-                continue
-
-            sales_qty = product.sales_qty_1d or 0
-            revenue = None
-            price = product.selling_price_catalog or product.selling_price_order
-            if sales_qty and price:
-                revenue = sales_qty * price
-
-            history_record = ProductSalesHistory(
-                product_id=product.id,
-                product_option_id=None,
-                date=today,
-                stock_qty=product.stock_qty,
-                sales_qty=sales_qty,
-                revenue=revenue,
-                purchase_price=product.purchase_price,
-                selling_price=price,
-            )
-            session.add(history_record)
+            history_record = existing.scalar_one_or_none()
+            if history_record is None:
+                history_record = ProductSalesHistory(
+                    product_id=product.id,
+                    product_option_id=None,
+                    date=today,
+                )
+                session.add(history_record)
+            history_record.stock_qty = product.stock_qty
+            history_record.sales_qty = sales_qty
+            history_record.revenue = revenue
+            history_record.purchase_price = product.purchase_price
+            history_record.selling_price = price
             records_added += 1
 
         options_result = await session.execute(
@@ -484,6 +465,12 @@ async def collect_daily_sales_snapshot() -> None:
         options = options_result.scalars().all()
 
         for option in options:
+            sales_qty = option.sales_qty_1d or 0
+            revenue = None
+            price = option.selling_price_catalog or option.selling_price_order
+            if sales_qty and price:
+                revenue = sales_qty * price
+
             existing = await session.execute(
                 select(ProductSalesHistory).where(
                     and_(
@@ -492,30 +479,23 @@ async def collect_daily_sales_snapshot() -> None:
                     )
                 )
             )
-            if existing.scalar_one_or_none():
-                continue
-
-            sales_qty = option.sales_qty_1d or 0
-            revenue = None
-            price = option.selling_price_catalog or option.selling_price_order
-            if sales_qty and price:
-                revenue = sales_qty * price
-
-            history_record = ProductSalesHistory(
-                product_id=option.product_id,
-                product_option_id=option.id,
-                date=today,
-                stock_qty=option.stock_qty,
-                sales_qty=sales_qty,
-                revenue=revenue,
-                purchase_price=option.purchase_price,
-                selling_price=price,
-            )
-            session.add(history_record)
+            history_record = existing.scalar_one_or_none()
+            if history_record is None:
+                history_record = ProductSalesHistory(
+                    product_id=option.product_id,
+                    product_option_id=option.id,
+                    date=today,
+                )
+                session.add(history_record)
+            history_record.stock_qty = option.stock_qty
+            history_record.sales_qty = sales_qty
+            history_record.revenue = revenue
+            history_record.purchase_price = option.purchase_price
+            history_record.selling_price = price
             records_added += 1
 
         await session.commit()
-        logger.info("✅ Збір щоденного зрізу завершено: додано %d записів", records_added)
+        logger.info("✅ Збір щоденного зрізу завершено: оновлено %d записів", records_added)
 
 
 async def get_sales_history(

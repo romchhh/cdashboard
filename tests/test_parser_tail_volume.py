@@ -42,6 +42,7 @@ def test_resume_starts_at_the_unfinished_tail(monkeypatch):
 
     rows = [_finished(i) for i in range(120)] + [_open(i) for i in range(120, 292)]
     monkeypatch.setattr(ps, "load_brand_report", lambda brand: {"rows": rows})
+    monkeypatch.setattr(ps, "parser_auto_rotation_allowed", lambda: False)
     items = [{"id": i, "brand": "Curaprox"} for i in range(292)]
     pending, offset = ps.products_for_brand_run("Curaprox", items, fresh=False)
     assert offset == 120
@@ -49,6 +50,21 @@ def test_resume_starts_at_the_unfinished_tail(monkeypatch):
     again, fresh_offset = ps.products_for_brand_run("Curaprox", items, fresh=True)
     assert fresh_offset == 0
     assert len(again) == 292
+
+
+def test_night_rotation_takes_only_a_brand_chunk(monkeypatch):
+    import web.parser_service as ps
+
+    rows = [_finished(i) for i in range(120)] + [_open(i) for i in range(120, 292)]
+    monkeypatch.setattr(ps, "load_brand_report", lambda brand: {"rows": rows})
+    monkeypatch.setattr(ps, "parser_auto_rotation_allowed", lambda: True)
+    items = [{"id": i, "brand": "Curaprox"} for i in range(292)]
+    pending, offset = ps.products_for_brand_run("Curaprox", items, fresh=False)
+    assert offset == 120
+    assert [item["id"] for item in pending] == list(range(120, 120 + ps.BRAND_CHUNK_SIZE))
+    fresh_chunk, fresh_offset = ps.products_for_brand_run("Curaprox", items, fresh=True)
+    assert fresh_offset == 0
+    assert [item["id"] for item in fresh_chunk] == list(range(ps.BRAND_CHUNK_SIZE))
 
 
 def test_finished_brand_parses_again(monkeypatch):
@@ -59,6 +75,7 @@ def test_finished_brand_parses_again(monkeypatch):
         "load_brand_report",
         lambda brand: {"rows": [_finished(i) for i in range(3)]},
     )
+    monkeypatch.setattr(ps, "parser_auto_rotation_allowed", lambda: True)
     items = [{"id": i} for i in range(3)]
     pending, offset = ps.products_for_brand_run("Atache", items, fresh=False)
     assert offset == 0
@@ -83,6 +100,70 @@ def test_timeout_puts_the_brand_back_first(monkeypatch):
     assert saved["pending"][1] == "Rituals"
     assert saved["done"] == []
     assert saved["current"] is None
+
+
+def test_chunk_done_puts_the_brand_at_the_end(monkeypatch):
+    import web.parser_service as ps
+
+    saved: dict = {}
+    monkeypatch.setattr(ps, "parser_auto_rotation_allowed", lambda: True)
+    monkeypatch.setattr(
+        ps,
+        "_load_rotation",
+        lambda: {"pending": ["Rituals", "Atache"], "current": "Curaprox", "done": []},
+    )
+    monkeypatch.setattr(ps, "_save_rotation", lambda state: saved.update(state))
+    monkeypatch.setattr(ps, "append_parse_event", lambda **kwargs: None)
+    ps._requeue_unfinished_brand("Curaprox", at_front=False)
+    assert saved["pending"] == ["Rituals", "Atache", "Curaprox"]
+    assert saved["current"] is None
+
+
+def _dead_row(product_id: int, shops: int = 6) -> dict:
+    return {
+        "id": product_id,
+        "shops": {
+            f"Shop{i}": {"status": "unavailable", "reason": "не відповів за 85 с"}
+            for i in range(shops)
+        },
+    }
+
+
+def test_all_timeouts_count_as_unfinished():
+    import web.parser_service as ps
+
+    row = _dead_row(77)
+    assert ps.row_shop_coverage_failed(row)
+    ps.mark_row_coverage_state(row)
+    assert row["unfinished"] is True
+    assert ps.row_search_finished(row) is False
+
+
+def test_mixed_shops_are_finished():
+    import web.parser_service as ps
+
+    row = {
+        "id": 1,
+        "shops": {
+            "A": {"status": "match", "price": 100},
+            "B": {"status": "unavailable"},
+            "C": {"status": "not_found"},
+        },
+    }
+    assert ps.row_shop_coverage_failed(row) is False
+    assert ps.row_search_finished(row) is True
+
+
+def test_brand_still_has_unfinished_after_chunk(monkeypatch):
+    import web.parser_service as ps
+
+    items = [{"id": i} for i in range(90)]
+    report = {"rows": [_finished(i) for i in range(40)]}
+    assert ps.brand_still_has_unfinished("X", items, report) is True
+    report_done = {"rows": [_finished(i) for i in range(90)]}
+    assert ps.brand_still_has_unfinished("X", items, report_done) is False
+    report_dead = {"rows": [_dead_row(i) for i in range(90)]}
+    assert ps.brand_still_has_unfinished("X", items, report_dead) is True
 
 
 def test_url_150ml_is_not_a_500ml_price():
@@ -412,3 +493,54 @@ def test_one_card_cannot_price_two_sizes():
     assert small["shops"]["Makeup"]["status"] == "match"
     assert large["shops"]["Makeup"]["status"] == "other_volume"
     assert large["found"] == 0
+
+
+def test_option_codes_do_not_block_size_disambiguation():
+    """Фід додає різні id опцій у query — 100 мл і 250 мл усе одно одна картка."""
+    url = "https://beautis.com.ua/ua/curly-shyll-after-salon-care-hairpack-treatment/"
+    shop = {"status": "match", "price": 815, "url": url, "title": "After Salon Care Hair pack"}
+    small = {
+        "name": "Curly Shyll After Salon Care Hair pack Treatment",
+        "query": "Curly Shyll After Salon Care Hair pack Treatment 105697 8591 100ml",
+        "ref_volume": "100 мл",
+        "our_price": 815,
+        "shops": {"Beautis": dict(shop)},
+    }
+    large = {
+        "name": "Curly Shyll After Salon Care Hair pack Treatment",
+        "query": "Curly Shyll After Salon Care Hair pack Treatment 105697 8592 250ml",
+        "ref_volume": "250 мл",
+        "our_price": 1290,
+        "shops": {"Beautis": dict(shop)},
+    }
+    disambiguate_shared_cards([small, large])
+    assert small["shops"]["Beautis"]["status"] == "match"
+    assert large["shops"]["Beautis"]["status"] == "other_volume"
+    assert large["shops"]["Beautis"]["reason"] == "та сама картка ближче до іншої фасовки"
+
+
+def test_volume_on_one_side_still_splits_shared_card():
+    """Якщо в 250 мл volume уже є, а в 100 мл — ні, 100 мл не лишається match."""
+    url = "https://bonvivant.ua/ua-after-salon/"
+    small = {
+        "name": "Curly Shyll After Salon Care Hair pack Treatment",
+        "ref_volume": "100 мл",
+        "our_price": 815,
+        "shops": {"Bonvivant": {"status": "match", "price": 1290, "url": url}},
+    }
+    large = {
+        "name": "Curly Shyll After Salon Care Hair pack Treatment",
+        "ref_volume": "250 мл",
+        "our_price": 1290,
+        "shops": {
+            "Bonvivant": {
+                "status": "match",
+                "price": 1290,
+                "url": url,
+                "volume": "250 мл",
+            }
+        },
+    }
+    disambiguate_shared_cards([small, large])
+    assert large["shops"]["Bonvivant"]["status"] == "match"
+    assert small["shops"]["Bonvivant"]["status"] == "other_volume"

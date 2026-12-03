@@ -18,7 +18,7 @@
     {% set variations_total = warehouse_analytics.total_sku|default(0) %}
     <div class="brands-kpi-grid"> <div class="brands-kpi-card brands-kpi-brands"> <div class="brands-kpi-value">{{ brands_count }}</div> <div class="brands-kpi-label">Брендів</div> </div> <div class="brands-kpi-card brands-kpi-on-site" title="Унікальні товари в каталозі на сайті (один товар = одна позиція, варіації не окремо)"> <div class="brands-kpi-value">{{ "{:,}".format(products_on_site).replace(',', ' ') }}</div> <div class="brands-kpi-label">На сайті</div> <div class="brands-kpi-hint">товарів у каталозі</div> </div> <div class="brands-kpi-card brands-kpi-variations" title="Варіації: товар без опцій = 1; кожна опція (розмір, колір…) рахується окремо"> <div class="brands-kpi-value">{{ "{:,}".format(variations_total).replace(',', ' ') }}</div> <div class="brands-kpi-label">Варіацій товарів</div> <div class="brands-kpi-hint">SKU в каталозі</div> </div> <div class="brands-kpi-card brands-kpi-in-stock" title="Товари, у яких є хоча б 1 шт на складі (повністю без залишку не рахуються)"> <div class="brands-kpi-value">{{ "{:,}".format(products_in_stock).replace(',', ' ') }}</div> <div class="brands-kpi-label">В наявності</div> <div class="brands-kpi-hint">унікальних товарів</div> </div> <div class="brands-kpi-card brands-kpi-pieces" title="Сума залишків у штуках по всьому складу: товар А (5 шт) + товар Б (10 шт) + …"> <div class="brands-kpi-value">{{ "{:,}".format(stock_pieces_total).replace(',', ' ') }}</div> <div class="brands-kpi-label">Усього шт</div> <div class="brands-kpi-hint">на складі (сума кількостей)</div> </div> <div class="brands-kpi-card brands-kpi-frozen" title="Вартість залишків за закупівельною ціною (залишок × закупівельна)"> <div class="brands-kpi-value">{{ "{:,.0f}".format(total_frozen).replace(',', ' ') }} ₴</div> <div class="brands-kpi-label">Заморожено</div> <div class="brands-kpi-hint">залишок × закупівельна</div> </div> </div> {% include 'procurement/_procurement_sku_catalog.html' %}
 
-    <!-- Графік динаміки складу та продажів --> <div class="brands-chart-card"> <div class="brands-chart-head"> <div> <h3 class="brands-chart-title">Динаміка складу та продажів</h3> <p class="brands-chart-hint"> <strong>Залишок</strong> і <strong>заморожено (₴)</strong> — щоденний зріз складу після sync фіда (залишок × закупівельна). До першого зрізу, і якщо зрізів ще немає, лінія тримає поточний рівень складу з карток зверху, без нуля на старті.
+    <!-- Графік динаміки складу та продажів --> <div class="brands-chart-card"> <div class="brands-chart-head"> <div> <h3 class="brands-chart-title">Динаміка складу та продажів</h3> <p class="brands-chart-hint"> <strong>Залишок</strong> і <strong>заморожено (₴)</strong> — щоденний зріз складу після sync фіда (залишок × закупівельна). Лінії з’являються з першого зрізу; вісь підлаштована під діапазон даних, щоб було видно зміну залишку. Якщо зрізів ще немає — на останній день показується поточний рівень з карток зверху.
                     <strong>Продажі (шт)</strong> і <strong>виручка (₴)</strong> — успішні замовлення CRM по даті <code>order_date</code>.
                     Режим <strong>Тиждень</strong> — сума за пн–нд (плавніша динаміка); <strong>День</strong> — по календарних днях.
                 </p> </div> <div class="brands-chart-periods"> {% for d in history_days_allowed %}
@@ -662,7 +662,7 @@ document.addEventListener('DOMContentLoaded', function() {
     }
 
     function syncWarehouseAxes(chart) {
-        var scaleIds = ['yStock', 'ySales', 'yMoney'];
+        var scaleIds = ['yStock', 'yFrozen', 'ySales', 'yMoney'];
         scaleIds.forEach(function (scaleId) {
             var anyOn = chart.data.datasets.some(function (ds, i) {
                 return ds.yAxisID === scaleId && warehouseDatasetVisible(chart, i);
@@ -673,6 +673,12 @@ document.addEventListener('DOMContentLoaded', function() {
             if (chart.scales[scaleId]) {
                 chart.scales[scaleId].options.display = anyOn;
             }
+        });
+    }
+
+    function warehouseSeries(values) {
+        return values.map(function (v) {
+            return v == null || v === '' ? null : Number(v);
         });
     }
 
@@ -724,7 +730,7 @@ document.addEventListener('DOMContentLoaded', function() {
             datasets: [
                 {
                     label: 'Продажі (шт)',
-                    data: rows.map(function (d) { return Number(d.sales) || 0; }),
+                    data: warehouseSeries(rows.map(function (d) { return d.sales; })),
                     borderColor: '#3b82f6',
                     backgroundColor: 'rgba(59, 130, 246, 0.08)',
                     yAxisID: 'ySales',
@@ -733,11 +739,12 @@ document.addEventListener('DOMContentLoaded', function() {
                     borderWidth: 2,
                     pointRadius: 0,
                     pointHitRadius: 8,
+                    spanGaps: false,
                     order: 2,
                 },
                 {
                     label: 'Залишок (шт)',
-                    data: rows.map(function (d) { return Number(d.stock) || 0; }),
+                    data: warehouseSeries(rows.map(function (d) { return d.stock; })),
                     borderColor: '#059669',
                     backgroundColor: 'rgba(5, 150, 105, 0.14)',
                     yAxisID: 'yStock',
@@ -746,23 +753,25 @@ document.addEventListener('DOMContentLoaded', function() {
                     borderWidth: 2.5,
                     pointRadius: 0,
                     pointHitRadius: 8,
+                    spanGaps: false,
                     order: 0,
                 },
                 {
                     label: 'Заморожено (₴)',
-                    data: rows.map(function (d) { return Number(d.frozen) || 0; }),
+                    data: warehouseSeries(rows.map(function (d) { return d.frozen; })),
                     borderColor: '#ec4899',
                     backgroundColor: 'rgba(236, 72, 153, 0.06)',
-                    yAxisID: 'yMoney',
+                    yAxisID: 'yFrozen',
                     tension: 0.35,
                     fill: true,
                     borderWidth: 2,
                     pointRadius: 0,
                     pointHitRadius: 8,
+                    spanGaps: false,
                 },
                 {
                     label: 'Виручка (₴)',
-                    data: rows.map(function (d) { return Number(d.revenue) || 0; }),
+                    data: warehouseSeries(rows.map(function (d) { return d.revenue; })),
                     borderColor: '#f59e0b',
                     backgroundColor: 'rgba(245, 158, 11, 0.12)',
                     yAxisID: 'yMoney',
@@ -772,6 +781,7 @@ document.addEventListener('DOMContentLoaded', function() {
                     borderDash: [4, 3],
                     pointRadius: 0,
                     pointHitRadius: 8,
+                    spanGaps: false,
                 },
             ],
         },
@@ -786,7 +796,7 @@ document.addEventListener('DOMContentLoaded', function() {
                         label: function (ctx) {
                             var v = ctx.parsed.y;
                             if (v == null || Number.isNaN(v)) return null;
-                            if (ctx.dataset.yAxisID === 'yMoney') {
+                            if (ctx.dataset.yAxisID === 'yMoney' || ctx.dataset.yAxisID === 'yFrozen') {
                                 return ctx.dataset.label + ': ' + Math.round(v).toLocaleString('uk-UA') + ' ₴';
                             }
                             return ctx.dataset.label + ': ' + Math.round(v).toLocaleString('uk-UA') + ' шт';
@@ -804,11 +814,31 @@ document.addEventListener('DOMContentLoaded', function() {
                     axis: 'y',
                     position: 'left',
                     stack: 'stock',
-                    beginAtZero: true,
+                    beginAtZero: false,
+                    grace: '12%',
                     title: { display: true, text: 'Залишок, шт', font: { size: 11 }, color: '#059669' },
                     ticks: {
                         font: { size: 11 },
                         color: '#059669',
+                        callback: function (v) {
+                            if (v >= 1000000) return (v / 1000000).toFixed(1) + 'M';
+                            if (v >= 1000) return (v / 1000).toFixed(0) + 'k';
+                            return v;
+                        },
+                    },
+                },
+                yFrozen: {
+                    type: 'linear',
+                    axis: 'y',
+                    position: 'left',
+                    stack: 'frozen',
+                    beginAtZero: false,
+                    grace: '12%',
+                    grid: { drawOnChartArea: false },
+                    title: { display: true, text: 'Заморожено, ₴', font: { size: 11 }, color: '#ec4899' },
+                    ticks: {
+                        font: { size: 11 },
+                        color: '#ec4899',
                         callback: function (v) {
                             if (v >= 1000000) return (v / 1000000).toFixed(1) + 'M';
                             if (v >= 1000) return (v / 1000).toFixed(0) + 'k';
@@ -840,7 +870,7 @@ document.addEventListener('DOMContentLoaded', function() {
                     stack: 'money',
                     beginAtZero: true,
                     grid: { drawOnChartArea: false },
-                    title: { display: true, text: '₴', font: { size: 11 }, color: '#ec4899' },
+                    title: { display: true, text: 'Виручка, ₴', font: { size: 11 }, color: '#f59e0b' },
                     ticks: {
                         font: { size: 11 },
                         color: '#6b7280',

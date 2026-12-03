@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import re
 import statistics
 import sys
 import time
@@ -141,8 +142,9 @@ def _merge_partial_stored(
     return merged
 
 SKU_WORKERS = 4
-# Бренд іде пачками. Наступні 20 не стартують, поки поточні не зібрані,
-# і між пачками магазини знову доступні — інакше хвіст бренду лишається без цін.
+# Усередині чанка бренду: пачки по 20, між ними release_host_pressure.
+# Нічна ротація ріже бренд ще на BRAND_CHUNK_SIZE≈40 і чергує бренди —
+# довгий хвіст одного бренду більше не бʼє ті самі хости підряд.
 BATCH_SIZE = 20
 BATCH_PARALLEL = 2
 # Ціна конкурента поза цим діапазоном відносно нашої — майже завжди інший товар/фасовка.
@@ -559,9 +561,17 @@ def build_row(product: dict, payload: dict) -> dict:
     }
 
 
+# Коди моделі/опції з фіда (105697 8591, 04700 54) — інакше 100 мл і 250 мл
+# одного товару не потрапляють в одну групу disambiguate_shared_cards.
+_FEED_CODE_RE = re.compile(r"\b\d{3,}(?:\s+\d{1,6})*\b")
+
+
 def _size_identity(row: dict) -> str:
-    text = " ".join(bit for bit in (row.get("name"), row.get("query")) if bit)
-    return normalize_text(VOLUME_RE.sub(" ", text))
+    """Той самий товар без фасовки: беремо name (не query з унікальними id опцій)."""
+    text = (row.get("name") or row.get("query") or "").strip()
+    text = VOLUME_RE.sub(" ", text)
+    text = _FEED_CODE_RE.sub(" ", text)
+    return normalize_text(text)
 
 
 def _refresh_market(row: dict) -> None:
@@ -602,7 +612,11 @@ def _refresh_market(row: dict) -> None:
 
 
 def disambiguate_shared_cards(rows: list) -> None:
-    """Одна картка без розміру не може бути ціною і 250 мл, і 500 мл."""
+    """Одна картка не може бути ціною і для 100 мл, і для 250 мл.
+
+    Беремо всі match з тим самим url/title у групі фасовок (навіть якщо в однієї
+    вже є volume, а в іншої — ні) і лишаємо найближчу до потрібного розміру/ціни.
+    """
     groups: dict[str, list] = {}
     for row in rows or []:
         if not isinstance(row, dict) or not row.get("shops") or not row.get("ref_volume"):
@@ -616,7 +630,7 @@ def disambiguate_shared_cards(rows: list) -> None:
         claims: dict[tuple, list] = {}
         for row in group:
             for site, info in (row.get("shops") or {}).items():
-                if not isinstance(info, dict) or info.get("status") != "match" or info.get("volume"):
+                if not isinstance(info, dict) or info.get("status") != "match":
                     continue
                 token = info.get("url") or info.get("title") or ""
                 if token:
@@ -625,15 +639,23 @@ def disambiguate_shared_cards(rows: list) -> None:
         for hits in claims.values():
             if len(hits) < 2:
                 continue
-            price = valid_price(hits[0][1].get("price"))
 
-            def distance(pair, price=price):
-                our = pair[0].get("our_price")
-                if not our or not price:
-                    return 9e9
-                return abs(price - our) / our
+            def rank(pair):
+                row, info = pair
+                ref = extract_volumes(row.get("ref_volume") or "")
+                shop_vol = _volume_raw(info)
+                if ref and shop_vol is not None:
+                    vol_penalty = 0 if volumes_equal(shop_vol, ref[0]) else 2
+                elif ref:
+                    vol_penalty = 1
+                else:
+                    vol_penalty = 1
+                price = valid_price(info.get("price"))
+                our = row.get("our_price")
+                dist = abs(price - our) / our if our and price else 9e9
+                return (vol_penalty, dist)
 
-            hits.sort(key=distance)
+            hits.sort(key=rank)
             for row, info in hits[1:]:
                 info["status"] = "other_volume"
                 info["reason"] = "та сама картка ближче до іншої фасовки"

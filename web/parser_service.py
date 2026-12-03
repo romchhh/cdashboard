@@ -420,9 +420,11 @@ def _publish_status(status: dict, *, row: dict | None = None, force: bool = Fals
         row_changed = False
         complete = False
         if isinstance(row, dict) and row.get("id") is not None:
+            mark_row_coverage_state(row)
             slim = _slim_live_row(row)
-            if row.get("partial"):
+            if row.get("partial") or row.get("unfinished"):
                 slim["partial"] = True
+                slim["unfinished"] = True
             else:
                 complete = True
             _LIVE_ROWS[row["id"]] = slim
@@ -1083,6 +1085,14 @@ def merge_brand_rows(brand: str, report: dict | None) -> list[dict]:
         if q:
             by_query.setdefault(q, row)
 
+    try:
+        _ensure_parser_path()
+        from catalog_report import disambiguate_shared_cards  # type: ignore
+
+        disambiguate_shared_cards([r for r in report_rows if isinstance(r, dict)])
+    except Exception:
+        logger.exception("Size disambiguation failed for brand %s", brand)
+
     merged: list[dict] = []
     seen_report_ids: set[Any] = set()
     for item in catalog:
@@ -1108,8 +1118,10 @@ def merge_brand_rows(brand: str, report: dict | None) -> list[dict]:
             row["product_url"] = _catalog_item_product_url({**row, **item})
             row["product_id"] = item.get("product_id") or row.get("product_id")
             row["from_report"] = True
-            if row.get("partial"):
+            mark_row_coverage_state(row)
+            if row.get("partial") or row.get("unfinished"):
                 row["unfinished"] = True
+                row["partial"] = True
             merged.append(row)
         else:
             merged.append(
@@ -1622,11 +1634,47 @@ def ensure_brand_excel(brand: str) -> Path | None:
     return xlsx_path
 
 
+# Скільки SKU одного бренду беремо за один захід. Далі бренд іде в кінець черги,
+# а слот займає наступний — так магазини не «забиваються» одним довгим хвостом.
+BRAND_CHUNK_SIZE = 40
+_DEAD_SHOP_STATUSES = frozenset({"unavailable", "error"})
+
+
+def row_shop_coverage_failed(row: dict) -> bool:
+    """Усі (або майже всі) магазини не відповіли, збігів немає — це ще не зібраний товар."""
+    shops = row.get("shops") if isinstance(row, dict) else None
+    if not isinstance(shops, dict) or not shops:
+        return False
+    statuses = [
+        str(info.get("status") or "")
+        for info in shops.values()
+        if isinstance(info, dict)
+    ]
+    if not statuses:
+        return False
+    if any(status == "match" for status in statuses):
+        return False
+    dead = sum(1 for status in statuses if status in _DEAD_SHOP_STATUSES)
+    return dead > 0 and dead >= max(3, int(len(statuses) * 0.5 + 0.999))
+
+
+def mark_row_coverage_state(row: dict) -> dict:
+    """Якщо прогін лише впав по таймаутах — рядок лишається незавершеним для UI і resume."""
+    if not isinstance(row, dict):
+        return row
+    if row_shop_coverage_failed(row):
+        row["partial"] = True
+        row["unfinished"] = True
+    return row
+
+
 def row_search_finished(row: dict) -> bool:
     """Товар уже обійшов магазини. Частковий рядок і порожні shops — ще ні."""
     if not isinstance(row, dict) or row.get("id") is None:
         return False
     if row.get("partial") or row.get("unfinished"):
+        return False
+    if row_shop_coverage_failed(row):
         return False
     shops = row.get("shops")
     return isinstance(shops, dict) and bool(shops)
@@ -1648,14 +1696,54 @@ def pending_brand_products(brand: str, items: list[dict]) -> list[dict]:
     ]
 
 
-def products_for_brand_run(brand: str, items: list[dict], *, fresh: bool = False) -> tuple[list[dict], int]:
-    """Повертає (що парсити, скільки вже зібрано попереду). Повний список — якщо хвіст порожній або fresh."""
-    if fresh or not items:
-        return list(items), 0
-    pending = pending_brand_products(brand, items)
-    if pending and len(pending) < len(items):
-        return pending, len(items) - len(pending)
-    return list(items), 0
+def products_for_brand_run(
+    brand: str,
+    items: list[dict],
+    *,
+    fresh: bool = False,
+    chunk_size: int | None = BRAND_CHUNK_SIZE,
+    rotate_chunks: bool | None = None,
+) -> tuple[list[dict], int]:
+    """Повертає (чанк що парсити, скільки вже зібрано попереду).
+
+    У нічній ротації великий бренд ріжеться на BRAND_CHUNK_SIZE:
+    40 → інший бренд → знову 40. Без ротації (ручний прогін) — увесь pending.
+    """
+    if not items:
+        return [], 0
+    if fresh:
+        pending = list(items)
+        offset = 0
+    else:
+        pending = pending_brand_products(brand, items)
+        if not pending:
+            pending = list(items)
+            offset = 0
+        elif len(pending) < len(items):
+            offset = len(items) - len(pending)
+        else:
+            offset = 0
+    limit = int(chunk_size or 0)
+    if rotate_chunks is None:
+        rotate_chunks = parser_auto_rotation_allowed()
+    if rotate_chunks and limit > 0 and len(pending) > limit:
+        pending = pending[:limit]
+    return pending, offset
+
+
+def brand_still_has_unfinished(brand: str, items: list[dict], report: dict | None = None) -> bool:
+    """Чи лишилися SKU після цього чанка (для requeue в кінець черги)."""
+    if report is None:
+        return bool(pending_brand_products(brand, items))
+    done: set[Any] = set()
+    for row in report.get("rows") or []:
+        if row_search_finished(mark_row_coverage_state(dict(row))):
+            done.add(row.get("id"))
+            done.add(str(row.get("id")))
+    return any(
+        item.get("id") not in done and str(item.get("id")) not in done
+        for item in items
+    )
 
 
 def load_brand_report(brand: str) -> dict | None:
@@ -2156,11 +2244,13 @@ def build_merged_brand_report(
         if pid is None:
             continue
         if pid in fresh_by_id:
-            row = {k: v for k, v in fresh_by_id[pid].items() if k != "raw"}
+            row = mark_row_coverage_state(
+                {k: v for k, v in fresh_by_id[pid].items() if k != "raw"}
+            )
             merged.append(row)
             seen.add(pid)
         elif pid in prev_by_id:
-            old = dict(prev_by_id[pid])
+            old = mark_row_coverage_state(dict(prev_by_id[pid]))
             if partial and not row_search_finished(old):
                 old["partial"] = True
                 old["unfinished"] = True
@@ -2168,7 +2258,11 @@ def build_merged_brand_report(
             seen.add(pid)
     for pid, row in fresh_by_id.items():
         if pid not in seen:
-            merged.append({k: v for k, v in row.items() if k != "raw"})
+            merged.append(
+                mark_row_coverage_state(
+                    {k: v for k, v in row.items() if k != "raw"}
+                )
+            )
     try:
         _ensure_parser_path()
         from catalog_report import disambiguate_shared_cards  # type: ignore
@@ -2251,7 +2345,17 @@ def _run_report_job(*, brand: str | None = None, lane: str = "remote", fresh: bo
         brand_items = [p for p in catalog if (p.get("brand") or "").strip().lower() == brand_l]
         full_catalog = brand_items
         job_catalog, resume_offset = products_for_brand_run(brand, brand_items, fresh=fresh)
-        if resume_offset:
+        if len(job_catalog) < len(brand_items):
+            append_parse_event(
+                level="info",
+                kind="job",
+                brand=brand,
+                message=(
+                    f"Чанк «{brand}»: {len(job_catalog)} SKU"
+                    f" (зібрано {resume_offset}/{len(brand_items)}, далі — інший бренд)"
+                ),
+            )
+        elif resume_offset:
             append_parse_event(
                 level="info",
                 kind="job",
@@ -2288,22 +2392,20 @@ def _run_report_job(*, brand: str | None = None, lane: str = "remote", fresh: bo
             if status.get("current") is not None:
                 status["current"] = int(status.get("current") or 0) + resume_offset
             status["total"] = len(full_catalog)
-        if (
-            brand
-            and isinstance(row, dict)
-            and row.get("id") is not None
-            and not row.get("partial")
-        ):
-            checkpoint_rows[row["id"]] = row
-            cur = int(status.get("current") or len(checkpoint_rows))
-            _flush_brand_checkpoint(
-                brand,
-                report_scope,
-                full_catalog,
-                checkpoint_rows,
-                started_at=parse_started_at,
-                force=cur == 1 or cur % 5 == 0,
-            )
+        if brand and isinstance(row, dict) and row.get("id") is not None:
+            mark_row_coverage_state(row)
+            # Проміжний partial (ще шукає) не пишемо; unfinished після таймаутів — пишемо.
+            if not row.get("partial") or row.get("unfinished"):
+                checkpoint_rows[row["id"]] = row
+                cur = int(status.get("current") or len(checkpoint_rows))
+                _flush_brand_checkpoint(
+                    brand,
+                    report_scope,
+                    full_catalog,
+                    checkpoint_rows,
+                    started_at=parse_started_at,
+                    force=cur == 1 or cur % 5 == 0,
+                )
         _publish_status(status, row=row if isinstance(row, dict) else None)
 
     def _merged_report(report: dict, *, partial: bool) -> dict:
@@ -2336,6 +2438,12 @@ def _run_report_job(*, brand: str | None = None, lane: str = "remote", fresh: bo
 
     def _finalize_ok(report: dict) -> None:
         report = _merged_report(report, partial=False)
+        for row in report.get("rows") or []:
+            if isinstance(row, dict):
+                mark_row_coverage_state(row)
+        if brand and brand_still_has_unfinished(brand, full_catalog, report):
+            _finalize_partial_saved(report, resume=True, at_front=False)
+            return
         try:
             _persist_report(report)
         except Exception:
@@ -2377,8 +2485,17 @@ def _run_report_job(*, brand: str | None = None, lane: str = "remote", fresh: bo
             _rotation_mark_finished(brand, ok=True)
         _schedule_night_chain()
 
-    def _finalize_partial_saved(report: dict, *, cancelled: bool = False, resume: bool = False) -> None:
+    def _finalize_partial_saved(
+        report: dict,
+        *,
+        cancelled: bool = False,
+        resume: bool = False,
+        at_front: bool = True,
+    ) -> None:
         report = _merged_report(report, partial=True)
+        for row in report.get("rows") or []:
+            if isinstance(row, dict):
+                mark_row_coverage_state(row)
         try:
             _persist_report(report)
         except Exception:
@@ -2407,7 +2524,14 @@ def _run_report_job(*, brand: str | None = None, lane: str = "remote", fresh: bo
                     source="brand_report",
                     error=None,
                 )
-        tail_note = " · хвіст знову в черзі" if resume else (" · зупинено" if cancelled else "")
+        if resume and not at_front:
+            tail_note = " · наступний чанк у кінці черги"
+        elif resume:
+            tail_note = " · хвіст знову перший у черзі"
+        elif cancelled:
+            tail_note = " · зупинено"
+        else:
+            tail_note = ""
         append_parse_event(
             level="warn",
             kind="job",
@@ -2429,10 +2553,10 @@ def _run_report_job(*, brand: str | None = None, lane: str = "remote", fresh: bo
         )
         if brand:
             if resume:
-                _requeue_unfinished_brand(brand)
+                _requeue_unfinished_brand(brand, at_front=at_front)
             else:
                 _rotation_mark_finished(brand, ok=True)
-        _schedule_night_chain()
+        _schedule_night_chain(delay=2.0 if resume and not at_front else 0.4)
 
     def _finalize_err(exc: Exception) -> None:
         logger.exception("Parser report failed")
@@ -3051,8 +3175,12 @@ def _wait_limit_hit(exc: BaseException) -> bool:
     return "ліміт очікування" in str(exc)
 
 
-def _requeue_unfinished_brand(brand: str) -> None:
-    """Хвіст бренду — наступний у нічній черзі, без позначки «зібрано»."""
+def _requeue_unfinished_brand(brand: str, *, at_front: bool = True) -> None:
+    """Незавершений бренд знову в нічній черзі, без позначки «зібрано».
+
+    at_front=True — терміново (таймаут 7200с). False — після чанка в кінець,
+    щоб між брендами була пауза для магазинів.
+    """
     brand = (brand or "").strip()
     if not brand or not parser_auto_rotation_allowed():
         return
@@ -3063,7 +3191,10 @@ def _requeue_unfinished_brand(brand: str) -> None:
                 item for item in (state.get("pending") or [])
                 if (item or "").strip().lower() != brand.lower()
             ]
-            pending.insert(0, brand)
+            if at_front:
+                pending.insert(0, brand)
+            else:
+                pending.append(brand)
             state["pending"] = pending
             state["done"] = [
                 item for item in (state.get("done") or [])
@@ -3072,11 +3203,12 @@ def _requeue_unfinished_brand(brand: str) -> None:
             if (state.get("current") or "").strip().lower() == brand.lower():
                 state["current"] = None
             _save_rotation(state)
+        place = "перший" if at_front else "в кінці"
         append_parse_event(
             level="warn",
             kind="schedule",
             brand=brand,
-            message=f"«{brand}» зібрано не до кінця — хвіст знову перший у черзі",
+            message=f"«{brand}» зібрано не до кінця — знову {place} у черзі",
         )
     except Exception:
         logger.exception("Failed to requeue unfinished brand %s", brand)
