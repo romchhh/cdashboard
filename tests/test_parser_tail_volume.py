@@ -195,6 +195,43 @@ def test_missed_priority_shop_is_not_a_finished_miss():
     assert row["unfinished"] is True
 
 
+def test_miss_keeps_the_previous_shop_hit():
+    import web.parser_service as ps
+
+    prev = {
+        "shops": {
+            "Makeup": {
+                "status": "match",
+                "price": 1000,
+                "url": "https://makeup.example/p",
+                "title": "Davroe Oil 125 мл",
+            },
+            "Beautis": {"status": "not_found"},
+        }
+    }
+    row = {
+        "id": 3,
+        "our_price": 1407,
+        "shops": {
+            "Makeup": {"status": "not_found", "reason": "товар не знайдено в пошуку"},
+            "Beautis": {"status": "unavailable", "reason": "не відповів за 50 с"},
+        },
+    }
+    assert ps.retain_previous_shop_hits(row, prev, parsed_at="2026-12-01T01:00:00")
+    assert row["shops"]["Makeup"]["price"] == 1000
+    assert row["shops"]["Makeup"]["parsed_at"] == "2026-12-01T01:00:00"
+    assert row["shops"]["Makeup"]["kept"] is True
+    assert row["shops"]["Beautis"]["status"] == "unavailable"
+    assert row["market_min"] == 1000
+    fresh_hit = {
+        "id": 3,
+        "our_price": 1407,
+        "shops": {"Makeup": {"status": "match", "price": 990, "url": "https://makeup.example/new"}},
+    }
+    assert ps.retain_previous_shop_hits(fresh_hit, prev, parsed_at="2026-12-01T01:00:00") is False
+    assert fresh_hit["shops"]["Makeup"]["price"] == 990
+
+
 def test_real_not_found_stays_finished():
     import web.parser_service as ps
 

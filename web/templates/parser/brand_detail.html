@@ -184,6 +184,7 @@
     return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
   }
   function parsedRow(r) { return !!r.from_report; }
+  function stillWaiting(r, an) { return !!r.unfinished && !(an && an.found); }
 
   /* Перекваліфікація: битий URL/title, ×2 ціна, слабкий score → не в статистиці. */
   function isJunkHit(info) {
@@ -320,7 +321,7 @@
     }
     var our = r.our_price != null ? Number(r.our_price) : null;
     var anyShop = SITES.some(function (s) { return (r.shops || {})[s]; });
-    if (r.unfinished) {
+    if (stillWaiting(r, an)) {
       return '<td class="c-competitors pmx-competitors"><span class="pmx-competitors-empty">ще не парсилось</span></td>';
     }
     if (r.partial && !anyShop) {
@@ -346,7 +347,8 @@
     }
     var chips = list.map(function (x) {
       var info = x.info, st = x.st, price = x.price;
-      var tip = esc((info.title || x.site) + (info.note ? ' · ' + info.note : '') + (info.match != null ? ' · збіг ' + Math.round(info.match * 100) + '%' : '') + ' · ' + (STATUS_LABEL[st] || st));
+      var keptAt = info.parsed_at ? String(info.parsed_at).slice(0, 10) : '';
+      var tip = esc((info.title || x.site) + (info.note ? ' · ' + info.note : '') + (info.match != null ? ' · збіг ' + Math.round(info.match * 100) + '%' : '') + ' · ' + (STATUS_LABEL[st] || st) + (keptAt ? ' · з парсингу ' + keptAt : ''));
       var cls = 'pmx-cchip pmx-cchip--' + (st === 'match' ? 'match' : (st === 'low_match' ? 'low' : (st === 'other_volume' ? 'vol' : (st === 'out_of_stock' ? 'oos' : 'odd'))));
       var isMin = st === 'match' && an.min != null && price === an.min && an.found > 1;
       var dp = our ? (price - our) / our * 100 : (info.diff_pct != null && st === 'match' ? Number(info.diff_pct) : null);
@@ -367,7 +369,7 @@
 
   function rangeCell(r, an) {
     if (!parsedRow(r)) return '<td class="c-range pmx-range"><span class="parser-muted">—</span></td>';
-    if (r.unfinished) return '<td class="c-range pmx-range"><span class="parser-muted">ще не парсилось</span></td>';
+    if (stillWaiting(r, an)) return '<td class="c-range pmx-range"><span class="parser-muted">ще не парсилось</span></td>';
     if (!an.found) return '<td class="c-range pmx-range"><span class="parser-muted">немає порівняння</span></td>';
     var our = r.our_price != null ? Number(r.our_price) : null;
     var lo = an.min, hi = an.max;
@@ -395,14 +397,14 @@
     if (r.model) meta += '<span class="pmx-tag">' + esc(r.model) + '</span>';
     if (r.option_value) meta += '<span class="pmx-tag pmx-tag--vol">' + esc(r.option_value) + '</span>';
     else if (r.ref_volume) meta += '<span class="pmx-tag pmx-tag--vol">' + esc(r.ref_volume) + '</span>';
-    if (r.unfinished) meta += '<span class="pmx-tag pmx-tag--pending">ще не парсилось</span>';
+    if (stillWaiting(r, an)) meta += '<span class="pmx-tag pmx-tag--pending">ще не парсилось</span>';
     else if (r.partial) meta += '<span class="pmx-tag pmx-tag--pending">шукаю</span>';
     else if (pending) meta += '<span class="pmx-tag pmx-tag--pending">очікує</span>';
     var delta = pending || an.delta == null
       ? '<span class="pmx-delta" style="background:#f1f5f9;color:#94a3b8">—</span>'
       : '<span class="pmx-delta" style="' + deltaStyle(an.delta) + '">' + fmtPct(an.delta) + '<small>' + esc(an.minSite || r.min_site || '') + '</small></span>';
     var pos = an.position || r.position || '';
-    var posHtml = r.unfinished
+    var posHtml = stillWaiting(r, an)
       ? '<span class="pmx-pos pmx-pos--none">ще не парсилось</span>'
       : (pending ? '<span class="pmx-pos pmx-pos--none">не парсився</span>'
       : '<span class="pmx-pos ' + posClass(pos) + '" title="' + esc(an.advice || r.advice || '') + '">' + esc(pos || '—') + '</span>');
@@ -460,6 +462,7 @@
           : 'відсіяно: слабкий score збігу');
       }
       if (!pendingDead && i.note) small.push(esc(i.note));
+      if (i.parsed_at) small.push('з парсингу ' + esc(String(i.parsed_at).slice(0, 10)));
       if (i.volume) small.push('обʼєм ' + esc(i.volume));
       if (near.length) small.push('схожі: ' + near.join(' · '));
       if (!pendingDead && i.title && i.reason && st !== 'match') small.push(esc(i.reason));

@@ -1675,6 +1675,55 @@ def row_shop_coverage_failed(row: dict) -> bool:
     return attempts < PARSE_ATTEMPTS
 
 
+_SAVED_HIT_STATUSES = frozenset({"match", "other_volume", "low_match", "odd_price", "out_of_stock"})
+_MISS_STATUSES = frozenset({"not_found", "unavailable", "error", "timeout"})
+
+
+def _shop_has_saved_hit(info: dict | None) -> bool:
+    if not isinstance(info, dict):
+        return False
+    if str(info.get("status") or "") not in _SAVED_HIT_STATUSES:
+        return False
+    return info.get("price") is not None or bool(info.get("url"))
+
+
+def retain_previous_shop_hits(row: dict, prev: dict | None, *, parsed_at: str | None = None) -> bool:
+    """Новий прохід нічого не знайшов — лишаємо картку з минулого парсингу і дату."""
+    prev_shops = prev.get("shops") if isinstance(prev, dict) else None
+    if not isinstance(row, dict) or not isinstance(prev_shops, dict):
+        return False
+    shops = row.get("shops")
+    if not isinstance(shops, dict):
+        shops = {}
+        row["shops"] = shops
+    when = parsed_at or (prev.get("generated_at") if isinstance(prev, dict) else None)
+    changed = False
+    for site, old in prev_shops.items():
+        if not _shop_has_saved_hit(old):
+            continue
+        new = shops.get(site)
+        if _shop_has_saved_hit(new):
+            continue
+        status = str(new.get("status") or "") if isinstance(new, dict) else ""
+        if new is not None and status not in _MISS_STATUSES and not _shop_unanswered(new if isinstance(new, dict) else {}):
+            continue
+        kept = dict(old)
+        kept["parsed_at"] = old.get("parsed_at") or when
+        kept["kept"] = True
+        shops[site] = kept
+        changed = True
+    if not changed:
+        return False
+    try:
+        _ensure_parser_path()
+        from catalog_report import _refresh_market  # type: ignore
+
+        _refresh_market(row)
+    except Exception:
+        logger.exception("Failed to refresh market after keeping previous shop hits")
+    return True
+
+
 def mark_row_coverage_state(row: dict) -> dict:
     """Зірваний магазин лишає рядок у черзі. Після ліміту спроб рядок закривається і список іде далі."""
     if not isinstance(row, dict):
@@ -2256,6 +2305,7 @@ def build_merged_brand_report(
 ) -> dict:
     """Злитий звіт бренду: нові рядки + попередній збережений (не губити при обриві)."""
     prev = store.load_report(scope) or {}
+    saved_at = prev.get("generated_at")
     prev_by_id: dict[Any, dict] = {}
     for r in (prev.get("rows") or []):
         if isinstance(r, dict) and r.get("id") is not None:
@@ -2268,10 +2318,10 @@ def build_merged_brand_report(
             continue
         if pid in fresh_by_id:
             row = {k: v for k, v in fresh_by_id[pid].items() if k != "raw"}
-            prev = prev_by_id.get(pid)
-            if isinstance(prev, dict):
+            previous = prev_by_id.get(pid)
+            if isinstance(previous, dict):
                 try:
-                    kept = int(prev.get("attempts") or 0)
+                    kept = int(previous.get("attempts") or 0)
                 except (TypeError, ValueError):
                     kept = 0
                 try:
@@ -2280,6 +2330,7 @@ def build_merged_brand_report(
                     current = 0
                 if kept or current:
                     row["attempts"] = max(kept, current)
+            retain_previous_shop_hits(row, previous, parsed_at=saved_at)
             row = mark_row_coverage_state(row)
             merged.append(row)
             seen.add(pid)
@@ -2292,11 +2343,9 @@ def build_merged_brand_report(
             seen.add(pid)
     for pid, row in fresh_by_id.items():
         if pid not in seen:
-            merged.append(
-                mark_row_coverage_state(
-                    {k: v for k, v in row.items() if k != "raw"}
-                )
-            )
+            fresh = {k: v for k, v in row.items() if k != "raw"}
+            retain_previous_shop_hits(fresh, prev_by_id.get(pid), parsed_at=saved_at)
+            merged.append(mark_row_coverage_state(fresh))
     try:
         _ensure_parser_path()
         from catalog_report import disambiguate_shared_cards  # type: ignore
