@@ -809,6 +809,7 @@ def run_catalog(
                 break
             if batch_start:
                 release_host_pressure()
+                time.sleep(12)
             batch = list(enumerate(catalog[batch_start:batch_start + BATCH_SIZE], batch_start))
             with ThreadPoolExecutor(max_workers=parallel) as pool:
                 futs = [pool.submit(work, idx, product) for idx, product in batch]

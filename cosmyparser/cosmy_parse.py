@@ -4651,7 +4651,17 @@ def _search_one_site_body(
             "reason": note or "сайт не відповів",
         }
     if not raw_results:
-        # Порожній список — сторінка відкрилась. «Не відповів» лише коли fetch повернув None.
+        # Порожній список після збоїв хоста — це не «товару немає», а зірваний пошук.
+        host = urlparse(site.base_url).netloc
+        note = _HOST_NOTE.get(host)
+        with _HTTP_LOCK:
+            cooling = time.time() < _HOST_DOWN_UNTIL.get(host, 0.0) or _HOST_FAILS.get(host, 0) >= 3
+        if note or cooling:
+            return {
+                "site": site.name,
+                "status": "unavailable",
+                "reason": note or "сайт не відповів",
+            }
         return {
             "site": site.name,
             "status": "not_found",
@@ -4966,6 +4976,8 @@ def search_all(
     reset_site_strikes()
     hits = []
     misses = []
+    # «Завис» з попереднього SKU не має викреслювати магазин для решти бренду.
+    reset_hung_sites()
     # None — чекаємо всі магазини. Число — лише повторний вузький прохід.
     limit = deadline if deadline and deadline > 0 else None
 

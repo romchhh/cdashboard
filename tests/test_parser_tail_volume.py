@@ -67,6 +67,20 @@ def test_night_rotation_takes_only_a_brand_chunk(monkeypatch):
     assert [item["id"] for item in fresh_chunk] == list(range(ps.BRAND_CHUNK_SIZE))
 
 
+def test_next_wave_continues_the_same_brand(monkeypatch):
+    import web.parser_service as ps
+
+    done_n = ps.BRAND_CHUNK_SIZE
+    rows = [_finished(i) for i in range(done_n)]
+    monkeypatch.setattr(ps, "load_brand_report", lambda brand: {"rows": rows})
+    items = [{"id": i, "brand": "Curaprox"} for i in range(done_n + 50)]
+    pending, offset = ps.products_for_brand_run(
+        "Curaprox", items, fresh=False, rotate_chunks=True,
+    )
+    assert offset == done_n
+    assert [item["id"] for item in pending] == list(range(done_n, done_n + ps.BRAND_CHUNK_SIZE))
+
+
 def test_finished_brand_parses_again(monkeypatch):
     import web.parser_service as ps
 

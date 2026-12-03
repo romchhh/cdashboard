@@ -1634,9 +1634,11 @@ def ensure_brand_excel(brand: str) -> Path | None:
     return xlsx_path
 
 
-# Скільки SKU одного бренду беремо за один захід. Далі бренд іде в кінець черги,
-# а слот займає наступний — так магазини не «забиваються» одним довгим хвостом.
-BRAND_CHUNK_SIZE = 40
+# Одна хвиля бренду. job не віддає слот іншому бренду, поки SKU не зібрані:
+# хвиля → пауза для магазинів → наступна хвиля того самого бренду.
+BRAND_CHUNK_SIZE = 30
+BRAND_WAVE_PAUSE_SEC = 20.0
+BRAND_JOB_BUDGET_SEC = 100 * 60
 _DEAD_SHOP_STATUSES = frozenset({"unavailable", "error"})
 
 
@@ -2344,15 +2346,17 @@ def _run_report_job(*, brand: str | None = None, lane: str = "remote", fresh: bo
         brand_l = brand.strip().lower()
         brand_items = [p for p in catalog if (p.get("brand") or "").strip().lower() == brand_l]
         full_catalog = brand_items
-        job_catalog, resume_offset = products_for_brand_run(brand, brand_items, fresh=fresh)
-        if len(job_catalog) < len(brand_items):
+        job_catalog, resume_offset = products_for_brand_run(
+            brand, brand_items, fresh=fresh, rotate_chunks=False,
+        )
+        if len(job_catalog) > BRAND_CHUNK_SIZE:
             append_parse_event(
                 level="info",
                 kind="job",
                 brand=brand,
                 message=(
-                    f"Чанк «{brand}»: {len(job_catalog)} SKU"
-                    f" (зібрано {resume_offset}/{len(brand_items)}, далі — інший бренд)"
+                    f"«{brand}»: {len(job_catalog)} SKU хвилями по {BRAND_CHUNK_SIZE}"
+                    f" (зібрано {resume_offset}/{len(brand_items)})"
                 ),
             )
         elif resume_offset:
@@ -2608,148 +2612,220 @@ def _run_report_job(*, brand: str | None = None, lane: str = "remote", fresh: bo
             _rotation_mark_finished(brand, ok=False, error=str(exc))
         _schedule_night_chain()
 
-    # --- scrape через ParserService API (віддалений або локальний). БД лишається тут. ---
-    lane_url = _lane_base_url(_ACTIVE_LANE)
-    try:
-        from config import PARSER_FALLBACK_LOCAL
-        from web.parser_worker_client import (
-            run_catalog_on_worker,
-            worker_reachable,
-        )
+    def _persist_wave(report: dict) -> dict:
+        merged = _merged_report(report, partial=True)
+        for row in merged.get("rows") or []:
+            if isinstance(row, dict):
+                mark_row_coverage_state(row)
+        try:
+            _persist_report(merged)
+        except Exception:
+            logger.exception("Failed to persist brand wave")
+        return merged
 
-        if lane_url:
-            ok, reason = worker_reachable(lane_url)
-            if not ok:
-                append_parse_event(
-                    level="error",
-                    kind="job",
-                    brand=brand,
-                    message=f"Worker недоступний: {reason}",
-                )
-                if not PARSER_FALLBACK_LOCAL:
-                    _finalize_err(RuntimeError(reason))
-                    return
+    def _accept_report(report: dict) -> bool:
+        """True — job завершено. False — у бренда ще є SKU, беремо наступну хвилю."""
+        if report.get("partial"):
+            _finalize_partial_saved(
+                report,
+                cancelled=True,
+                resume=bool(brand),
+                at_front=True,
+            )
+            return True
+        if not brand:
+            _finalize_ok(report)
+            return True
+        saved = _persist_wave(report)
+        if not brand_still_has_unfinished(brand, full_catalog, saved):
+            _finalize_ok(saved)
+            return True
+        return False
+
+    # --- scrape через ParserService API (віддалений або локальний). БД лишається тут. ---
+    wave_clock = time.monotonic()
+    wave_index = 0
+    wave_fresh = bool(fresh)
+    while True:
+        if brand:
+            job_catalog, resume_offset = products_for_brand_run(
+                brand,
+                full_catalog,
+                fresh=wave_fresh,
+                chunk_size=BRAND_CHUNK_SIZE,
+                rotate_chunks=True,
+            )
+            wave_fresh = False
+            ids = {p.get("id") for p in job_catalog if p.get("id") is not None}
+            if not job_catalog:
+                _finalize_ok(load_brand_report(brand) or {"rows": [], "total": len(full_catalog)})
+                return
+            if wave_index and time.monotonic() - wave_clock > BRAND_JOB_BUDGET_SEC:
                 append_parse_event(
                     level="warn",
                     kind="job",
                     brand=brand,
-                    message=f"Worker недоступний ({reason}), локальний прогін (PARSER_FALLBACK_LOCAL=1)",
+                    message=f"«{brand}»: пауза після {wave_index} хвиль, хвіст знову перший у черзі",
                 )
-            else:
-                report = None
-                try:
-                    remote_job_holder: dict[str, str] = {}
+                _finalize_partial_saved(
+                    load_brand_report(brand) or {"rows": []},
+                    resume=True,
+                    at_front=True,
+                )
+                return
+            if wave_index:
+                append_parse_event(
+                    level="info",
+                    kind="job",
+                    brand=brand,
+                    message=(
+                        f"Хвиля {wave_index + 1} «{brand}»: ще {len(job_catalog)} SKU"
+                        f" (зібрано {resume_offset}/{len(full_catalog)})"
+                    ),
+                )
+                time.sleep(BRAND_WAVE_PAUSE_SEC)
+            wave_index += 1
 
-                    def on_started(job_id: str) -> None:
-                        remote_job_holder["id"] = job_id
-                        _publish_status(
-                            {
-                                "state": "running",
-                                "phase": "products",
-                                "brand": brand,
-                                "remote_job_id": job_id,
-                                "lane": _ACTIVE_LANE,
-                                "current": resume_offset,
-                                "total": len(full_catalog),
-                                "product": "продовжую хвіст…" if resume_offset else "worker scrape…",
-                            },
-                            force=True,
-                        )
+        lane_url = _lane_base_url(_ACTIVE_LANE)
+        try:
+            from config import PARSER_FALLBACK_LOCAL
+            from web.parser_worker_client import (
+                run_catalog_on_worker,
+                worker_reachable,
+            )
 
-                    def progress_remote(status: dict) -> None:
-                        status = dict(status)
-                        if brand:
-                            status["brand"] = brand
-                        if remote_job_holder.get("id"):
-                            status["remote_job_id"] = remote_job_holder["id"]
-                        status["lane"] = _ACTIVE_LANE
-                        progress(status)
-
-                    report = run_catalog_on_worker(
-                        products=job_catalog,
-                        settings={**settings, "sku_workers": _parse_sku_workers(settings)},
-                        brand=brand,
-                        on_progress=progress_remote,
-                        on_started=on_started,
-                        base_url=lane_url,
-                    )
-                except Exception as exc:
-                    logger.exception("Remote catalog worker failed")
+            if lane_url:
+                ok, reason = worker_reachable(lane_url)
+                if not ok:
                     append_parse_event(
                         level="error",
                         kind="job",
                         brand=brand,
-                        message=f"Worker scrape помилка: {exc}",
+                        message=f"Worker недоступний: {reason}",
                     )
-                    if _wait_limit_hit(exc) and remote_job_holder.get("id"):
-                        try:
-                            from web.parser_worker_client import cancel_catalog_job
-
-                            cancel_catalog_job(remote_job_holder["id"], base_url=lane_url)
-                        except Exception:
-                            logger.exception("Failed to cancel worker after wait limit")
                     if not PARSER_FALLBACK_LOCAL:
-                        _finalize_err(exc)
+                        _finalize_err(RuntimeError(reason))
                         return
                     append_parse_event(
                         level="warn",
                         kind="job",
                         brand=brand,
-                        message=f"Worker scrape помилка ({exc}), локальний прогін",
+                        message=f"Worker недоступний ({reason}), локальний прогін (PARSER_FALLBACK_LOCAL=1)",
                     )
                 else:
+                    report = None
                     try:
-                        if report.get("partial"):
-                            _finalize_partial_saved(report, cancelled=True)
-                        else:
-                            _finalize_ok(report)
+                        remote_job_holder: dict[str, str] = {}
+
+                        def on_started(job_id: str) -> None:
+                            remote_job_holder["id"] = job_id
+                            _publish_status(
+                                {
+                                    "state": "running",
+                                    "phase": "products",
+                                    "brand": brand,
+                                    "remote_job_id": job_id,
+                                    "lane": _ACTIVE_LANE,
+                                    "current": resume_offset,
+                                    "total": len(full_catalog),
+                                    "product": "продовжую хвіст…" if resume_offset else "worker scrape…",
+                                },
+                                force=True,
+                            )
+
+                        def progress_remote(status: dict) -> None:
+                            status = dict(status)
+                            if brand:
+                                status["brand"] = brand
+                            if remote_job_holder.get("id"):
+                                status["remote_job_id"] = remote_job_holder["id"]
+                            status["lane"] = _ACTIVE_LANE
+                            progress(status)
+
+                        report = run_catalog_on_worker(
+                            products=job_catalog,
+                            settings={**settings, "sku_workers": _parse_sku_workers(settings)},
+                            brand=brand,
+                            on_progress=progress_remote,
+                            on_started=on_started,
+                            base_url=lane_url,
+                        )
                     except Exception as exc:
-                        _finalize_err(exc)
-                    return
-    except Exception:
-        logger.exception("Worker client import failed")
-        from config import PARSER_FALLBACK_LOCAL, PARSER_SERVICE_URL
+                        logger.exception("Remote catalog worker failed")
+                        append_parse_event(
+                            level="error",
+                            kind="job",
+                            brand=brand,
+                            message=f"Worker scrape помилка: {exc}",
+                        )
+                        if _wait_limit_hit(exc) and remote_job_holder.get("id"):
+                            try:
+                                from web.parser_worker_client import cancel_catalog_job
 
-        if PARSER_SERVICE_URL and not PARSER_FALLBACK_LOCAL:
-            _finalize_err(RuntimeError("Не вдалося підключити клієнт ParserService"))
+                                cancel_catalog_job(remote_job_holder["id"], base_url=lane_url)
+                            except Exception:
+                                logger.exception("Failed to cancel worker after wait limit")
+                        if not PARSER_FALLBACK_LOCAL:
+                            _finalize_err(exc)
+                            return
+                        append_parse_event(
+                            level="warn",
+                            kind="job",
+                            brand=brand,
+                            message=f"Worker scrape помилка ({exc}), локальний прогін",
+                        )
+                    else:
+                        try:
+                            if _accept_report(report):
+                                return
+                        except Exception as exc:
+                            _finalize_err(exc)
+                            return
+                        continue
+        except Exception:
+            logger.exception("Worker client import failed")
+            from config import PARSER_FALLBACK_LOCAL, PARSER_SERVICE_URL
+
+            if PARSER_SERVICE_URL and not PARSER_FALLBACK_LOCAL:
+                _finalize_err(RuntimeError("Не вдалося підключити клієнт ParserService"))
+                return
+
+        _ensure_parser_path()
+        try:
+            from catalog_report import run_catalog  # type: ignore
+        except Exception as exc:
+            logger.exception("Failed to import catalog_report")
+            append_parse_event(
+                level="error",
+                kind="job",
+                brand=brand,
+                message=f"Не вдалося завантажити парсер: {exc}",
+            )
+            _publish_status({
+                "state": "error",
+                "error": f"Не вдалося завантажити парсер (перевірте залежності cosmyparser): {exc}",
+                "brand": brand,
+            }, force=True)
+            if brand:
+                _fail_brand_status(brand, str(exc))
             return
 
-    _ensure_parser_path()
-    try:
-        from catalog_report import run_catalog  # type: ignore
-    except Exception as exc:
-        logger.exception("Failed to import catalog_report")
-        append_parse_event(
-            level="error",
-            kind="job",
-            brand=brand,
-            message=f"Не вдалося завантажити парсер: {exc}",
-        )
-        _publish_status({
-            "state": "error",
-            "error": f"Не вдалося завантажити парсер (перевірте залежності cosmyparser): {exc}",
-            "brand": brand,
-        }, force=True)
-        if brand:
-            _fail_brand_status(brand, str(exc))
-        return
-
-    try:
-        report = run_catalog(
-            progress=progress,
-            ids=ids,
-            workers=_parse_sku_workers(settings),
-            report_scope=report_scope,
-            output_xlsx=out_xlsx,
-            write_excel_file=True,
-            catalog=job_catalog,
-        )
-        if report.get("partial"):
-            _finalize_partial_saved(report, cancelled=True)
+        try:
+            report = run_catalog(
+                progress=progress,
+                ids=ids,
+                workers=_parse_sku_workers(settings),
+                report_scope=report_scope,
+                output_xlsx=out_xlsx,
+                write_excel_file=True,
+                catalog=job_catalog,
+            )
+            if _accept_report(report):
+                return
+            continue
+        except Exception as exc:
+            _finalize_err(exc)
             return
-        _finalize_ok(report)
-    except Exception as exc:
-        _finalize_err(exc)
 
 
 def _kyiv_now() -> datetime:
