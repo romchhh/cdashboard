@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -194,10 +196,123 @@ def test_all_timeouts_count_as_unfinished():
     import web.parser_service as ps
 
     row = _dead_row(77)
+    assert ps.row_was_deadline_cut(row)
     assert ps.row_shop_coverage_failed(row)
     ps.mark_row_coverage_state(row)
-    assert row["unfinished"] is False
+    assert row["unfinished"] is True
     assert ps.row_search_finished(row) is False
+
+
+def test_deadline_cut_with_no_brand_stays_unparsed():
+    import web.parser_service as ps
+
+    row = {
+        "id": 61,
+        "shops": {
+            "Makeup": {"status": "no_brand"},
+            "Beautis": {"status": "unavailable", "reason": "не відповів за 85 с"},
+        },
+    }
+    assert ps.row_was_deadline_cut(row)
+    ps.mark_row_coverage_state(row)
+    assert row["unfinished"] is True
+    priced = {
+        "id": 1,
+        "shops": {
+            "Makeup": {"status": "match", "price": 100, "url": "https://makeup.example/p"},
+            "Beautis": {"status": "unavailable", "reason": "не відповів за 85 с"},
+        },
+    }
+    assert ps.row_was_deadline_cut(priced) is False
+    ps.mark_row_coverage_state(priced)
+    assert priced["unfinished"] is False
+
+
+def test_deadline_cut_does_not_count_as_an_attempt():
+    import web.parser_service as ps
+
+    cut = _dead_row(5)
+    ps.note_search_attempt(cut)
+    assert cut.get("attempts") in (None, 0)
+    hung = {
+        "id": 6,
+        "shops": {"A": {"status": "unavailable", "reason": "магазин завис під час запиту"}},
+    }
+    ps.note_search_attempt(hung)
+    assert hung["attempts"] == 1
+
+
+def test_deadline_cut_rows_queue_before_retries(monkeypatch):
+    import web.parser_service as ps
+
+    rows = [
+        _finished(1),
+        _dead_row(2),
+        {
+            "id": 4,
+            "shops": {
+                "Makeup": {"status": "match", "price": 10, "url": "https://makeup.example/p"},
+                "B": {"status": "unavailable", "reason": "магазин завис під час запиту"},
+            },
+        },
+    ]
+    monkeypatch.setattr(ps, "load_brand_report", lambda brand: {"rows": rows})
+    items = [{"id": i, "brand": "Elemis"} for i in (1, 2, 3, 4)]
+    pending = ps.pending_brand_products("Elemis", items)
+    assert [item["id"] for item in pending] == [3, 2, 4]
+
+
+def test_deadline_cut_wave_is_a_first_pass(monkeypatch):
+    import web.parser_service as ps
+
+    monkeypatch.setattr(ps, "load_brand_report", lambda brand: {"rows": [_dead_row(i) for i in range(5)]})
+    assert ps.chunk_is_first_pass("Elemis", [{"id": i} for i in range(5)]) is True
+
+
+class _SlowSite:
+    name = "Slow"
+
+
+def _slow_not_found(site, query, debug, our_price, samples):
+    time.sleep(0.25)
+    return {"site": site.name, "status": "not_found", "reason": "товар не знайдено в пошуку"}
+
+
+def test_catalog_search_ignores_a_product_deadline(monkeypatch):
+    monkeypatch.setattr(cp, "SITES", [_SlowSite()])
+    monkeypatch.setattr(cp, "search_one_site", _slow_not_found)
+    started = time.monotonic()
+    payload = cp.search_all("Elemis cream", deadline=0.05)
+    assert time.monotonic() - started >= 0.2
+    reasons = [row.get("reason") or "" for row in payload["results"] + payload["misses"]]
+    assert all("не відповів за" not in reason for reason in reasons)
+    assert payload["misses"][0]["status"] == "not_found"
+    plain = cp.search_all("Elemis cream")
+    plain_reasons = [row.get("reason") or "" for row in plain["results"] + plain["misses"]]
+    assert all("не відповів за 85" not in reason for reason in plain_reasons)
+    assert cp.CATALOG_PRODUCT_DEADLINE is None
+
+
+def test_single_shop_retry_may_use_a_deadline(monkeypatch):
+    monkeypatch.setattr(cp, "SITES", [_SlowSite()])
+    monkeypatch.setattr(cp, "search_one_site", _slow_not_found)
+    payload = cp.search_all("Elemis cream", deadline=0.05, site_names=("Slow",))
+    assert any("не відповів за" in (row.get("reason") or "") for row in payload["misses"])
+
+
+def test_health_marks_catalog_without_a_product_deadline(monkeypatch):
+    root = Path(__file__).resolve().parents[1] / "ParserService"
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    from app import bootstrap
+    from app.routes_v1 import health
+
+    monkeypatch.setattr(bootstrap, "_READY", True)
+    body = asyncio.run(health())
+    assert body["catalog_product_deadline"] is None
+    assert body["engine"]["catalog_product_deadline"] is None
+    monkeypatch.setattr(bootstrap, "_READY", False)
+    assert bootstrap.catalog_product_deadline() == 85.0
 
 
 def test_unanswered_shop_stays_open_until_the_second_pass():

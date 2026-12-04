@@ -1659,6 +1659,49 @@ def row_has_unanswered_shop(row: dict) -> bool:
     return any(_shop_unanswered(info) for info in shops.values() if isinstance(info, dict))
 
 
+def _shop_deadline_cut(info: dict) -> bool:
+    return "не відповів за" in str(info.get("reason") or "")
+
+
+def row_was_deadline_cut(row: dict) -> bool:
+    """Немає збігу, а ціни обрізані дедлайном товару. Такий прохід ще не зібраний.
+
+    no_brand лишається поруч: це лише перевірка бренду, не пошук ціни.
+    """
+    shops = row.get("shops") if isinstance(row, dict) else None
+    if not isinstance(shops, dict) or not shops:
+        return False
+    saw_deadline = False
+    for info in shops.values():
+        if not isinstance(info, dict):
+            return False
+        if _shop_has_saved_hit(info):
+            return False
+        status = str(info.get("status") or "")
+        if status == "no_brand":
+            continue
+        if status == "not_found":
+            return False
+        if _shop_deadline_cut(info):
+            saw_deadline = True
+            continue
+        return False
+    return saw_deadline
+
+
+def note_search_attempt(row: dict) -> None:
+    """Живий прохід, де магазин мовчав. Обріз дедлайном спробою не рахується."""
+    if not isinstance(row, dict):
+        return
+    if not row_has_unanswered_shop(row) or row_was_deadline_cut(row):
+        return
+    try:
+        attempts = int(row.get("attempts") or 0)
+    except (TypeError, ValueError):
+        attempts = 0
+    row["attempts"] = attempts + 1
+
+
 def row_shop_coverage_failed(row: dict) -> bool:
     """Магазин не відповів — товар ще в черзі, але не довше ніж PARSE_ATTEMPTS проходів."""
     if not isinstance(row, dict) or not row.get("shops"):
@@ -1722,7 +1765,7 @@ def retain_previous_shop_hits(row: dict, prev: dict | None, *, parsed_at: str | 
 
 
 def mark_row_coverage_state(row: dict) -> dict:
-    """Порожній рядок ще не парсився. Рядок із відповідями магазинів уже зібраний для таблиці."""
+    """Порожній рядок і обріз дедлайном ще не парсились. Живі відповіді вже в таблиці."""
     if not isinstance(row, dict):
         return row
     shops = row.get("shops")
@@ -1730,6 +1773,14 @@ def mark_row_coverage_state(row: dict) -> dict:
     if not searched:
         row["unfinished"] = True
         row["partial"] = True
+        return row
+    try:
+        attempts = int(row.get("attempts") or 0)
+    except (TypeError, ValueError):
+        attempts = 0
+    if row_was_deadline_cut(row) and attempts < PARSE_ATTEMPTS:
+        row["unfinished"] = True
+        row["partial"] = False
         return row
     row["unfinished"] = False
     row["partial"] = False
@@ -1747,7 +1798,7 @@ def row_search_finished(row: dict) -> bool:
 
 
 def pending_brand_products(brand: str, items: list[dict]) -> list[dict]:
-    """Спочатку SKU без жодного проходу, потім уже зібрані, яким бракує відповіді магазину."""
+    """Спочатку SKU без проходу і обрізані дедлайном, потім повтори з живою відповіддю."""
     report = load_brand_report(brand) if brand else None
     if not report:
         return list(items)
@@ -1757,6 +1808,7 @@ def pending_brand_products(brand: str, items: list[dict]) -> list[dict]:
             by_id[row.get("id")] = row
             by_id[str(row.get("id"))] = row
     fresh: list[dict] = []
+    cutoff: list[dict] = []
     retry: list[dict] = []
     for item in items:
         row = by_id.get(item.get("id"))
@@ -1765,11 +1817,13 @@ def pending_brand_products(brand: str, items: list[dict]) -> list[dict]:
         if row_search_finished(row):
             continue
         shops = row.get("shops") if isinstance(row, dict) else None
-        if isinstance(shops, dict) and shops:
-            retry.append(item)
-        else:
+        if not isinstance(shops, dict) or not shops:
             fresh.append(item)
-    return fresh + retry
+        elif row_was_deadline_cut(row):
+            cutoff.append(item)
+        else:
+            retry.append(item)
+    return fresh + cutoff + retry
 
 
 def products_for_brand_run(
@@ -1811,7 +1865,7 @@ def products_for_brand_run(
 
 
 def chunk_is_first_pass(brand: str, items: list[dict]) -> bool:
-    """У хвилі є товар, якого ще немає у звіті. Таку хвилю не обриваємо по бюджету."""
+    """У хвилі є товар без живого проходу. Таку хвилю не обриваємо по бюджету."""
     report = load_brand_report(brand) if brand else None
     by_id: dict[Any, dict] = {}
     for row in (report or {}).get("rows") or []:
@@ -1823,7 +1877,7 @@ def chunk_is_first_pass(brand: str, items: list[dict]) -> bool:
         if row is None:
             row = by_id.get(str(item.get("id")))
         shops = row.get("shops") if isinstance(row, dict) else None
-        if not isinstance(shops, dict) or not shops:
+        if not isinstance(shops, dict) or not shops or row_was_deadline_cut(row):
             return True
     return False
 
@@ -2729,12 +2783,7 @@ def _run_report_job(*, brand: str | None = None, lane: str = "remote", fresh: bo
             if not isinstance(row, dict):
                 continue
             if row.get("id") in fresh_ids or str(row.get("id")) in fresh_ids:
-                if row_has_unanswered_shop(row):
-                    try:
-                        attempts = int(row.get("attempts") or 0)
-                    except (TypeError, ValueError):
-                        attempts = 0
-                    row["attempts"] = attempts + 1
+                note_search_attempt(row)
             mark_row_coverage_state(row)
         try:
             _persist_report(merged)
@@ -2750,6 +2799,9 @@ def _run_report_job(*, brand: str | None = None, lane: str = "remote", fresh: bo
             if not isinstance(row, dict):
                 continue
             if row.get("id") in wanted or str(row.get("id")) in wanted:
+                if row_was_deadline_cut(row):
+                    mark_row_coverage_state(row)
+                    continue
                 row["attempts"] = PARSE_ATTEMPTS
                 mark_row_coverage_state(row)
         _persist_report(report)
@@ -2807,6 +2859,31 @@ def _run_report_job(*, brand: str | None = None, lane: str = "remote", fresh: bo
                         _seal_stalled(set(wave_ids))
                     except Exception:
                         logger.exception("Failed to seal stalled brand wave")
+                        _finalize_partial_saved(
+                            load_brand_report(brand) or {"rows": []},
+                            resume=True,
+                            at_front=True,
+                        )
+                        return
+                    again, _again_offset = products_for_brand_run(
+                        brand,
+                        full_catalog,
+                        fresh=False,
+                        chunk_size=BRAND_CHUNK_SIZE,
+                        rotate_chunks=True,
+                        restart_if_complete=False,
+                    )
+                    again_ids = tuple(p.get("id") for p in again)
+                    if again_ids == wave_ids:
+                        append_parse_event(
+                            level="warn",
+                            kind="job",
+                            brand=brand,
+                            message=(
+                                f"«{brand}»: {len(wave_ids)} SKU обрізані дедлайном, "
+                                "не закриваю їх і ставлю бренд першим"
+                            ),
+                        )
                         _finalize_partial_saved(
                             load_brand_report(brand) or {"rows": []},
                             resume=True,

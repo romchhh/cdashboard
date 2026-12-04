@@ -72,12 +72,25 @@ def setup() -> Path:
     return root
 
 
+def catalog_product_deadline():
+    """None — каталог не ріже товар. 85 — у runtime ще старий рушій."""
+    if not _READY:
+        return 85.0
+    try:
+        import cosmy_parse
+
+        return getattr(cosmy_parse, "CATALOG_PRODUCT_DEADLINE", 85.0)
+    except Exception:
+        return 85.0
+
+
 def engine_status() -> dict:
     return {
         "ready": _READY,
         "error": _ENGINE_ERROR,
         "root": str(_ROOT) if _ROOT else None,
         "has_runtime": (Path(__file__).resolve().parent.parent / "runtime" / "cosmyparser").is_dir(),
+        "catalog_product_deadline": catalog_product_deadline(),
     }
 
 

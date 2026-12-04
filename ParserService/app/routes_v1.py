@@ -23,6 +23,7 @@ async def health():
         "service": "cosmy-parser-worker",
         "role": "scrape-only",
         "engine": eng,
+        "catalog_product_deadline": eng.get("catalog_product_deadline"),
         "running_jobs": jobs.running_job_count(),
         "uptime_sec": round(jobs.uptime_sec(), 1),
         "rss_mb": jobs.process_rss_mb(),

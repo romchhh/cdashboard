@@ -4881,10 +4881,12 @@ def market_summary(results: list, our_price: Optional[float] = None) -> dict:
     return summary
 
 
-# Запасний ліміт лише для явного deadline= у повторному проході.
-# Звичайний пошук його не використовує: магазин або відповідає у свій HTTP-таймаут,
+# Запасний ліміт лише для явного deadline= у повторі одного магазину.
+# Каталог його не використовує: магазин або відповідає у свій HTTP-таймаут,
 # або чекає своєї черги. Обривати хвіст черги як «не відповів» не можна.
 SEARCH_DEADLINE = 85.0
+# None — каталоговий пошук не ріже товар. Старий runtime мав тут 85.
+CATALOG_PRODUCT_DEADLINE = None
 # Один магазин, чий пошук уже виконується і не повернувся. Черга, яка ще не стартувала, не чіпається.
 SITE_HARD_TIMEOUT = 50.0
 # Скільки один магазин може шукати один товар. Далі нові запити не шлемо,
@@ -4992,8 +4994,9 @@ def search_all(
     reset_site_strikes()
     hits = []
     misses = []
-    # None — чекаємо всі магазини. Число — лише повторний вузький прохід.
-    limit = deadline if deadline and deadline > 0 else None
+    # Дедлайн на весь товар ріже хвіст черги. Лишаємо його лише повтору одного магазину.
+    narrow = bool(site_names) and len(tuple(site_names)) == 1
+    limit = deadline if narrow and deadline and deadline > 0 else None
 
     cancelled: BaseException | None = None
 
