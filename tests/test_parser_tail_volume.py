@@ -67,6 +67,48 @@ def test_night_rotation_takes_only_a_brand_chunk(monkeypatch):
     assert [item["id"] for item in fresh_chunk] == list(range(ps.BRAND_CHUNK_SIZE))
 
 
+def test_saved_attempts_let_the_tail_finish(tmp_path, monkeypatch):
+    import web.parser_service as ps
+
+    monkeypatch.setattr(ps.store, "DB_PATH", tmp_path / "parser.db")
+    monkeypatch.setattr(ps.store, "JSON_DIR", tmp_path / "no-json")
+    monkeypatch.setattr(ps, "parser_auto_rotation_allowed", lambda: True)
+    ps.store.save_report(
+        "davroe",
+        {
+            "generated_at": "2026-12-04T10:00:00",
+            "rows": [_dead_row(i) for i in range(30)],
+        },
+    )
+    items = [{"id": i, "brand": "Davroe"} for i in range(60)]
+    pending, _offset = ps.products_for_brand_run(
+        "Davroe", items, fresh=False, rotate_chunks=True, restart_if_complete=False,
+    )
+    assert [item["id"] for item in pending] == list(range(30, 60))
+    assert ps.chunk_is_first_pass("Davroe", pending) is True
+    report = ps.load_brand_report("Davroe")
+    for row in report["rows"]:
+        row["attempts"] = ps.PARSE_ATTEMPTS
+    ps.store.save_report("davroe", report)
+    done, _offset = ps.products_for_brand_run(
+        "Davroe", items[:30], fresh=False, rotate_chunks=False, restart_if_complete=False,
+    )
+    assert done == []
+
+
+def test_unparsed_products_run_before_retries(monkeypatch):
+    import web.parser_service as ps
+
+    rows = [_dead_row(i) for i in range(30)]
+    monkeypatch.setattr(ps, "load_brand_report", lambda brand: {"rows": rows})
+    monkeypatch.setattr(ps, "parser_auto_rotation_allowed", lambda: True)
+    items = [{"id": i, "brand": "Davroe"} for i in range(60)]
+    pending, _offset = ps.products_for_brand_run(
+        "Davroe", items, fresh=False, rotate_chunks=True,
+    )
+    assert [item["id"] for item in pending] == list(range(30, 60))
+
+
 def test_next_wave_continues_the_same_brand(monkeypatch):
     import web.parser_service as ps
 
@@ -154,7 +196,7 @@ def test_all_timeouts_count_as_unfinished():
     row = _dead_row(77)
     assert ps.row_shop_coverage_failed(row)
     ps.mark_row_coverage_state(row)
-    assert row["unfinished"] is True
+    assert row["unfinished"] is False
     assert ps.row_search_finished(row) is False
 
 
@@ -171,7 +213,7 @@ def test_unanswered_shop_stays_open_until_the_second_pass():
     }
     assert ps.row_shop_coverage_failed(row)
     ps.mark_row_coverage_state(row)
-    assert row["unfinished"] is True
+    assert row["unfinished"] is False
     assert ps.row_search_finished(row) is False
     row["attempts"] = ps.PARSE_ATTEMPTS
     ps.mark_row_coverage_state(row)
@@ -192,7 +234,8 @@ def test_missed_priority_shop_is_not_a_finished_miss():
     }
     assert ps.row_shop_coverage_failed(row)
     ps.mark_row_coverage_state(row)
-    assert row["unfinished"] is True
+    assert row["unfinished"] is False
+    assert ps.row_search_finished(row) is False
 
 
 def test_miss_keeps_the_previous_shop_hit():

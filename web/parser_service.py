@@ -1119,9 +1119,6 @@ def merge_brand_rows(brand: str, report: dict | None) -> list[dict]:
             row["product_id"] = item.get("product_id") or row.get("product_id")
             row["from_report"] = True
             mark_row_coverage_state(row)
-            if row.get("partial") or row.get("unfinished"):
-                row["unfinished"] = True
-                row["partial"] = True
             merged.append(row)
         else:
             merged.append(
@@ -1725,44 +1722,54 @@ def retain_previous_shop_hits(row: dict, prev: dict | None, *, parsed_at: str | 
 
 
 def mark_row_coverage_state(row: dict) -> dict:
-    """Зірваний магазин лишає рядок у черзі. Після ліміту спроб рядок закривається і список іде далі."""
+    """Порожній рядок ще не парсився. Рядок із відповідями магазинів уже зібраний для таблиці."""
     if not isinstance(row, dict):
         return row
-    if row_shop_coverage_failed(row):
-        row["partial"] = True
+    shops = row.get("shops")
+    searched = isinstance(shops, dict) and bool(shops)
+    if not searched:
         row["unfinished"] = True
-    elif row.get("shops"):
-        row["partial"] = False
-        row["unfinished"] = False
+        row["partial"] = True
+        return row
+    row["unfinished"] = False
+    row["partial"] = False
     return row
 
 
 def row_search_finished(row: dict) -> bool:
-    """Товар уже обійшов магазини. Частковий рядок і порожні shops — ще ні."""
+    """Товар уже обійшов магазини. Порожні shops і зірване покриття — ще в черзі."""
     if not isinstance(row, dict) or row.get("id") is None:
         return False
-    if row.get("partial") or row.get("unfinished"):
-        return False
-    if row_shop_coverage_failed(row):
-        return False
     shops = row.get("shops")
-    return isinstance(shops, dict) and bool(shops)
+    if not isinstance(shops, dict) or not shops:
+        return False
+    return not row_shop_coverage_failed(row)
 
 
 def pending_brand_products(brand: str, items: list[dict]) -> list[dict]:
-    """Лише SKU, яких немає в завершеній частині звіту. Порожній результат = бренд уже зібраний."""
+    """Спочатку SKU без жодного проходу, потім уже зібрані, яким бракує відповіді магазину."""
     report = load_brand_report(brand) if brand else None
     if not report:
         return list(items)
-    done: set[Any] = set()
+    by_id: dict[Any, dict] = {}
     for row in report.get("rows") or []:
+        if isinstance(row, dict) and row.get("id") is not None:
+            by_id[row.get("id")] = row
+            by_id[str(row.get("id"))] = row
+    fresh: list[dict] = []
+    retry: list[dict] = []
+    for item in items:
+        row = by_id.get(item.get("id"))
+        if row is None:
+            row = by_id.get(str(item.get("id")))
         if row_search_finished(row):
-            done.add(row.get("id"))
-            done.add(str(row.get("id")))
-    return [
-        item for item in items
-        if item.get("id") not in done and str(item.get("id")) not in done
-    ]
+            continue
+        shops = row.get("shops") if isinstance(row, dict) else None
+        if isinstance(shops, dict) and shops:
+            retry.append(item)
+        else:
+            fresh.append(item)
+    return fresh + retry
 
 
 def products_for_brand_run(
@@ -1801,6 +1808,24 @@ def products_for_brand_run(
     if rotate_chunks and limit > 0 and len(pending) > limit:
         pending = pending[:limit]
     return pending, offset
+
+
+def chunk_is_first_pass(brand: str, items: list[dict]) -> bool:
+    """У хвилі є товар, якого ще немає у звіті. Таку хвилю не обриваємо по бюджету."""
+    report = load_brand_report(brand) if brand else None
+    by_id: dict[Any, dict] = {}
+    for row in (report or {}).get("rows") or []:
+        if isinstance(row, dict) and row.get("id") is not None:
+            by_id[row.get("id")] = row
+            by_id[str(row.get("id"))] = row
+    for item in items:
+        row = by_id.get(item.get("id"))
+        if row is None:
+            row = by_id.get(str(item.get("id")))
+        shops = row.get("shops") if isinstance(row, dict) else None
+        if not isinstance(shops, dict) or not shops:
+            return True
+    return False
 
 
 def brand_still_has_unfinished(brand: str, items: list[dict], report: dict | None = None) -> bool:
@@ -2310,6 +2335,7 @@ def build_merged_brand_report(
     for r in (prev.get("rows") or []):
         if isinstance(r, dict) and r.get("id") is not None:
             prev_by_id[r["id"]] = r
+            prev_by_id[str(r["id"])] = r
     merged: list[dict] = []
     seen: set[Any] = set()
     for item in catalog:
@@ -2336,9 +2362,6 @@ def build_merged_brand_report(
             seen.add(pid)
         elif pid in prev_by_id:
             old = mark_row_coverage_state(dict(prev_by_id[pid]))
-            if partial and not row_search_finished(old):
-                old["partial"] = True
-                old["unfinished"] = True
             merged.append(old)
             seen.add(pid)
     for pid, row in fresh_by_id.items():
@@ -2658,10 +2681,11 @@ def _run_report_job(*, brand: str | None = None, lane: str = "remote", fresh: bo
                     partial=True,
                     started_at=parse_started_at,
                 )
+                stopped = "зупин" in str(exc).lower()
                 _finalize_partial_saved(
                     partial,
-                    cancelled="зупин" in str(exc).lower(),
-                    resume=_wait_limit_hit(exc),
+                    cancelled=stopped,
+                    resume=bool(brand) and not stopped,
                 )
                 return
             except Exception:
@@ -2805,7 +2829,11 @@ def _run_report_job(*, brand: str | None = None, lane: str = "remote", fresh: bo
             else:
                 stall_hits = 0
             last_wave_ids = wave_ids
-            if wave_index and time.monotonic() - wave_clock > BRAND_JOB_BUDGET_SEC:
+            if (
+                wave_index
+                and time.monotonic() - wave_clock > BRAND_JOB_BUDGET_SEC
+                and not chunk_is_first_pass(brand, job_catalog)
+            ):
                 append_parse_event(
                     level="warn",
                     kind="job",

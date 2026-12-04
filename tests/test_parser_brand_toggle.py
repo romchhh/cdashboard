@@ -138,6 +138,41 @@ def test_report_roundtrip_keeps_shops(tmp_path, monkeypatch):
     assert loaded["rows"][0]["position"] == "в ринку"
 
 
+def test_saved_attempt_closes_a_timed_out_row(tmp_path, monkeypatch):
+    _paths(tmp_path, monkeypatch)
+    ps.store.save_report(
+        "davroe",
+        {
+            "generated_at": "2026-12-04T10:00:00",
+            "total": 1,
+            "rows": [
+                {
+                    "id": 4,
+                    "brand": "Davroe",
+                    "name": "Oil",
+                    "attempts": 2,
+                    "shops": {
+                        "Makeup": {
+                            "status": "match",
+                            "price": 1000,
+                            "url": "https://makeup.example/p",
+                            "parsed_at": "2026-12-01",
+                            "kept": True,
+                        },
+                        "Beautis": {"status": "unavailable", "reason": "не відповів за 50 с"},
+                    },
+                }
+            ],
+        },
+    )
+    loaded = ps.load_brand_report("Davroe")
+    row = loaded["rows"][0]
+    assert row["attempts"] == 2
+    assert row["shops"]["Makeup"]["parsed_at"] == "2026-12-01"
+    assert row["shops"]["Makeup"]["kept"] is True
+    assert ps.row_search_finished(row) is True
+
+
 def test_full_report_stats_override_older_brand_scope(tmp_path, monkeypatch):
     _paths(tmp_path, monkeypatch)
     ps.store.save_report(

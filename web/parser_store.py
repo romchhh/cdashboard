@@ -237,11 +237,18 @@ def connect() -> sqlite3.Connection:
     return conn
 
 
+def _ensure_column(conn: sqlite3.Connection, table: str, column: str, ddl: str) -> None:
+    cols = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+    if column not in cols:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+
+
 def _ensure_schema_extras(conn: sqlite3.Connection) -> None:
-    cols = {row["name"] for row in conn.execute("PRAGMA table_info(rotation_state)")}
-    if "meta_json" not in cols:
-        conn.execute("ALTER TABLE rotation_state ADD COLUMN meta_json TEXT")
-        conn.commit()
+    _ensure_column(conn, "rotation_state", "meta_json", "TEXT")
+    _ensure_column(conn, "report_rows", "attempts", "INTEGER")
+    _ensure_column(conn, "report_shops", "parsed_at", "TEXT")
+    _ensure_column(conn, "report_shops", "kept", "INTEGER")
+    conn.commit()
 
 
 @contextmanager
@@ -556,6 +563,7 @@ def save_report(scope: str, report: dict) -> None:
                     row.get("advice"),
                     1 if row.get("partial") else 0 if "partial" in row else None,
                     row.get("error"),
+                    _i(row.get("attempts")),
                 )
             )
             shops = row.get("shops") or {}
@@ -580,6 +588,8 @@ def save_report(scope: str, report: dict) -> None:
                         info.get("note"),
                         _f(info.get("diff_pct")),
                         info.get("reason"),
+                        info.get("parsed_at"),
+                        1 if info.get("kept") else 0,
                     )
                 )
                 for kind in ("alternatives", "near"):
@@ -610,8 +620,8 @@ def save_report(scope: str, report: dict) -> None:
                 product_id, option_value, image_url, product_url, ref_volume, found, found_label,
                 shops_with_brand, market_min, min_site, min_url, market_median, market_avg, market_max,
                 diff_min_uah, diff_min_pct, diff_median_pct, rank, rank_label, price_position, advice,
-                partial, error
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                partial, error, attempts
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             row_params,
         )
@@ -619,8 +629,8 @@ def save_report(scope: str, report: dict) -> None:
             """
             INSERT INTO report_shops(
                 scope, row_position, site, status, price, title, url, volume, match_score,
-                in_stock, note, diff_pct, reason
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+                in_stock, note, diff_pct, reason, parsed_at, kept
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             shop_params,
         )
@@ -683,6 +693,10 @@ def _assemble_report(conn: sqlite3.Connection, scope: str) -> dict | None:
             "diff_pct": shop["diff_pct"],
             "reason": shop["reason"],
         }
+        if shop["parsed_at"]:
+            info["parsed_at"] = shop["parsed_at"]
+        if shop["kept"]:
+            info["kept"] = True
         extra = cards.get((shop["row_position"], shop["site"])) or {}
         if extra.get("alternatives"):
             info["alternatives"] = extra["alternatives"]
@@ -725,6 +739,8 @@ def _assemble_report(conn: sqlite3.Connection, scope: str) -> dict | None:
         }
         if row["partial"] is not None:
             item["partial"] = bool(row["partial"])
+        if row["attempts"]:
+            item["attempts"] = int(row["attempts"])
         rows.append(item)
     return {
         "generated_at": header["generated_at"],
@@ -1497,8 +1513,8 @@ def _import_report(conn: sqlite3.Connection, scope: str, report: dict) -> None:
                 product_id, option_value, image_url, product_url, ref_volume, found, found_label,
                 shops_with_brand, market_min, min_site, min_url, market_median, market_avg, market_max,
                 diff_min_uah, diff_min_pct, diff_median_pct, rank, rank_label, price_position, advice,
-                partial, error
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                partial, error, attempts
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             (
                 scope,
@@ -1533,6 +1549,7 @@ def _import_report(conn: sqlite3.Connection, scope: str, report: dict) -> None:
                 row.get("advice"),
                 1 if row.get("partial") else 0 if "partial" in row else None,
                 row.get("error"),
+                _i(row.get("attempts")),
             ),
         )
         shops = row.get("shops") or {}
@@ -1546,8 +1563,8 @@ def _import_report(conn: sqlite3.Connection, scope: str, report: dict) -> None:
                 """
                 INSERT INTO report_shops(
                     scope, row_position, site, status, price, title, url, volume, match_score,
-                    in_stock, note, diff_pct, reason
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    in_stock, note, diff_pct, reason, parsed_at, kept
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,
                 (
                     scope,
@@ -1563,6 +1580,8 @@ def _import_report(conn: sqlite3.Connection, scope: str, report: dict) -> None:
                     info.get("note"),
                     _f(info.get("diff_pct")),
                     info.get("reason"),
+                    info.get("parsed_at"),
+                    1 if info.get("kept") else 0,
                 ),
             )
             for kind in ("alternatives", "near"):
