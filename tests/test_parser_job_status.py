@@ -400,6 +400,7 @@ def test_advance_retries_transient_start_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(ps, "_load_rotation", _load)
     monkeypatch.setattr(ps, "_save_rotation", _save)
     monkeypatch.setattr(ps, "start_report", _start)
+    monkeypatch.setattr(ps, "_maybe_start_catchup", lambda *_a, **_k: None)
     monkeypatch.setattr(ps, "plan_rotation_update", lambda *_a, **_k: None)
 
     result = ps.advance_parser_rotation()

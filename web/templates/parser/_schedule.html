@@ -9,7 +9,10 @@
         <span class="parser-schedule-card__summary">{{ rotation.next.summary }}</span>
     </div>
     <div class="parser-schedule-card__meta">
-        <span>Будні пн–пт, {{ rotation.night_label }} (Київ). Два парсери одночасно: віддалений і локальний</span>
+        <span>Будні пн–пт, {{ rotation.night_label }} (Київ). Основний парсер бере бренди черги, вільний добирає товари без проходу за {{ rotation.catchup_days or 5 }} днів</span>
+        {% if rotation.catchup %}
+        <span class="parser-muted">· допарсер зараз: {{ rotation.catchup }}</span>
+        {% endif %}
         {% if rotation.weekend %}
         <span class="parser-muted">вихідні — автозапуск вимкнено</span>
         {% elif rotation.auto_rotation_allowed %}

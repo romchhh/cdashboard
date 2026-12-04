@@ -33,6 +33,7 @@ JOBS_DIR = DATA_DIR / "jobs"
 JOB_LOG = JOBS_DIR / "job.log"
 # Увімкнені бренди оновлюються не рідше ніж раз на 10 днів.
 CYCLE_DAYS = 10
+CATCHUP_DAYS = 5
 KYIV_TZ = ZoneInfo("Europe/Kiev")
 # Автопарсинг у будні (Київ): черга з 01:00 і далі весь день до 22:00.
 ROTATION_NIGHT_START_HOUR = 1   # з 01:00 — черга і доробка
@@ -1826,11 +1827,119 @@ def pending_brand_products(brand: str, items: list[dict]) -> list[dict]:
     return fresh + cutoff + retry
 
 
+def unparsed_brand_products(brand: str, items: list[dict]) -> list[dict]:
+    """Лише SKU без живого проходу: немає відповіді магазину або обріз дедлайном."""
+    report = load_brand_report(brand) if brand else None
+    if not report:
+        return list(items)
+    by_id: dict[Any, dict] = {}
+    for row in report.get("rows") or []:
+        if isinstance(row, dict) and row.get("id") is not None:
+            by_id[row.get("id")] = row
+            by_id[str(row.get("id"))] = row
+    pending: list[dict] = []
+    for item in items:
+        row = by_id.get(item.get("id"))
+        if row is None:
+            row = by_id.get(str(item.get("id")))
+        shops = row.get("shops") if isinstance(row, dict) else None
+        if not isinstance(shops, dict) or not shops or row_was_deadline_cut(row):
+            pending.append(item)
+    return pending
+
+
+def row_parsed_day(row: dict | None, *, report_at: str | None = None) -> date | None:
+    """День живого проходу. Обріз дедлайном і порожній рядок дати не мають."""
+    if not isinstance(row, dict) or row_was_deadline_cut(row):
+        return None
+    shops = row.get("shops")
+    if not isinstance(shops, dict) or not shops:
+        return None
+    found: list[date] = []
+    own = _parse_parsed_day(row.get("parsed_at"))
+    if own:
+        found.append(own)
+    for info in shops.values():
+        if not isinstance(info, dict):
+            continue
+        day = _parse_parsed_day(info.get("parsed_at"))
+        if day:
+            found.append(day)
+    if found:
+        return max(found)
+    return _parse_parsed_day(report_at)
+
+
+def row_needs_catchup(
+    row: dict | None,
+    *,
+    today: date,
+    report_at: str | None = None,
+    days: int = CATCHUP_DAYS,
+) -> bool:
+    parsed = row_parsed_day(row, report_at=report_at)
+    if parsed is None:
+        return True
+    return (today - parsed).days >= int(days)
+
+
+def catchup_brand_products(
+    brand: str,
+    items: list[dict],
+    *,
+    today: date | None = None,
+    days: int = CATCHUP_DAYS,
+) -> list[dict]:
+    """SKU без живого проходу за останні `days` днів, плюс те, що основний парсер пропустив."""
+    report = load_brand_report(brand) if brand else None
+    report_at = report.get("generated_at") if isinstance(report, dict) else None
+    by_id: dict[Any, dict] = {}
+    for row in (report or {}).get("rows") or []:
+        if isinstance(row, dict) and row.get("id") is not None:
+            by_id[row.get("id")] = row
+            by_id[str(row.get("id"))] = row
+    moment = today or _kyiv_today()
+    pending: list[dict] = []
+    for item in items:
+        row = by_id.get(item.get("id"))
+        if row is None:
+            row = by_id.get(str(item.get("id")))
+        if row_needs_catchup(row, today=moment, report_at=report_at, days=days):
+            pending.append(item)
+    return pending
+
+
+def stamp_row_parsed_at(
+    row: dict,
+    previous: dict | None,
+    *,
+    fresh: bool,
+    previous_report_at: str | None = None,
+) -> None:
+    """Живий прохід отримує сьогоднішню дату. Старі рядки лишають свою, щоб новий звіт їх не омолодив."""
+    if not isinstance(row, dict):
+        return
+    shops = row.get("shops")
+    real = isinstance(shops, dict) and bool(shops) and not row_was_deadline_cut(row)
+    if fresh and real:
+        row["parsed_at"] = _kyiv_now().isoformat(timespec="seconds")
+        return
+    if row.get("parsed_at"):
+        return
+    if isinstance(previous, dict) and previous.get("parsed_at"):
+        row["parsed_at"] = previous.get("parsed_at")
+        return
+    if real and previous_report_at and not fresh:
+        row["parsed_at"] = previous_report_at
+
+
 def products_for_brand_run(
     brand: str,
     items: list[dict],
     *,
     fresh: bool = False,
+    only_unparsed: bool = False,
+    catchup_days: int | None = None,
     chunk_size: int | None = BRAND_CHUNK_SIZE,
     rotate_chunks: bool | None = None,
     restart_if_complete: bool = True,
@@ -1845,6 +1954,16 @@ def products_for_brand_run(
     if fresh:
         pending = list(items)
         offset = 0
+    elif catchup_days:
+        pending = catchup_brand_products(brand, items, days=int(catchup_days))
+        if not pending:
+            return [], len(items)
+        offset = len(items) - len(pending) if len(pending) < len(items) else 0
+    elif only_unparsed:
+        pending = unparsed_brand_products(brand, items)
+        if not pending:
+            return [], len(items)
+        offset = len(items) - len(pending) if len(pending) < len(items) else 0
     else:
         pending = pending_brand_products(brand, items)
         if not pending:
@@ -2412,17 +2531,21 @@ def build_merged_brand_report(
                     row["attempts"] = max(kept, current)
             retain_previous_shop_hits(row, previous, parsed_at=saved_at)
             row = mark_row_coverage_state(row)
+            stamp_row_parsed_at(row, previous if isinstance(previous, dict) else None, fresh=True, previous_report_at=saved_at)
             merged.append(row)
             seen.add(pid)
         elif pid in prev_by_id:
             old = mark_row_coverage_state(dict(prev_by_id[pid]))
+            stamp_row_parsed_at(old, prev_by_id[pid], fresh=False, previous_report_at=saved_at)
             merged.append(old)
             seen.add(pid)
     for pid, row in fresh_by_id.items():
         if pid not in seen:
             fresh = {k: v for k, v in row.items() if k != "raw"}
             retain_previous_shop_hits(fresh, prev_by_id.get(pid), parsed_at=saved_at)
-            merged.append(mark_row_coverage_state(fresh))
+            fresh = mark_row_coverage_state(fresh)
+            stamp_row_parsed_at(fresh, prev_by_id.get(pid), fresh=True, previous_report_at=saved_at)
+            merged.append(fresh)
     try:
         _ensure_parser_path()
         from catalog_report import disambiguate_shared_cards  # type: ignore
@@ -2474,7 +2597,14 @@ def _flush_brand_checkpoint(
         logger.exception("Brand checkpoint save failed for %s", brand)
 
 
-def _run_report_job(*, brand: str | None = None, lane: str = "remote", fresh: bool = False) -> None:
+def _run_report_job(
+    *,
+    brand: str | None = None,
+    lane: str = "remote",
+    fresh: bool = False,
+    only_unparsed: bool = False,
+    catchup_days: int | None = None,
+) -> None:
     global _REPORT_STATUS, _LIVE_ROWS, _LIVE_BRAND, _ACTIVE_LANE
     _ACTIVE_LANE = lane if lane in ("remote", "local") else "remote"
     _LIVE_ROWS.clear()
@@ -2505,8 +2635,31 @@ def _run_report_job(*, brand: str | None = None, lane: str = "remote", fresh: bo
         brand_items = [p for p in catalog if (p.get("brand") or "").strip().lower() == brand_l]
         full_catalog = brand_items
         job_catalog, resume_offset = products_for_brand_run(
-            brand, brand_items, fresh=fresh, rotate_chunks=False,
+            brand,
+            brand_items,
+            fresh=fresh,
+            only_unparsed=only_unparsed and not fresh and not catchup_days,
+            catchup_days=None if fresh else catchup_days,
+            rotate_chunks=False,
         )
+        if catchup_days and not fresh:
+            append_parse_event(
+                level="info",
+                kind="job",
+                brand=brand,
+                message=(
+                    f"Допарсер «{brand}»: {len(job_catalog)} товарів без проходу за {int(catchup_days)} дн."
+                ),
+            )
+        elif only_unparsed and not fresh:
+            append_parse_event(
+                level="info",
+                kind="job",
+                brand=brand,
+                message=(
+                    f"Допарсюю не пропаршені «{brand}»: {len(job_catalog)} з {len(brand_items)}"
+                ),
+            )
         if len(job_catalog) > BRAND_CHUNK_SIZE:
             append_parse_event(
                 level="info",
@@ -2603,7 +2756,7 @@ def _run_report_job(*, brand: str | None = None, lane: str = "remote", fresh: bo
         for row in report.get("rows") or []:
             if isinstance(row, dict):
                 mark_row_coverage_state(row)
-        if brand and brand_still_has_unfinished(brand, full_catalog, report):
+        if brand and not catchup_days and brand_still_has_unfinished(brand, full_catalog, report):
             _finalize_partial_saved(report, resume=True, at_front=True)
             return
         try:
@@ -2614,11 +2767,19 @@ def _run_report_job(*, brand: str | None = None, lane: str = "remote", fresh: bo
         for row in report.get("rows") or []:
             if isinstance(row, dict) and row.get("id") is not None:
                 _LIVE_ROWS[row["id"]] = _slim_live_row(row)
-        if brand:
+        if brand and not catchup_days:
             _update_brand_status(
                 brand,
                 state="done",
                 last_parsed_at=generated,
+                total=report.get("total"),
+                source="brand_report",
+                error=None,
+            )
+        elif brand:
+            _update_brand_status(
+                brand,
+                state="done",
                 total=report.get("total"),
                 source="brand_report",
                 error=None,
@@ -2686,7 +2847,9 @@ def _run_report_job(*, brand: str | None = None, lane: str = "remote", fresh: bo
                     source="brand_report",
                     error=None,
                 )
-        if resume and not at_front:
+        if resume and catchup_days:
+            tail_note = " · допарсер візьме решту, коли парсер звільниться"
+        elif resume and not at_front:
             tail_note = " · наступний чанк у кінці черги"
         elif resume:
             tail_note = " · хвіст знову перший у черзі"
@@ -2714,7 +2877,9 @@ def _run_report_job(*, brand: str | None = None, lane: str = "remote", fresh: bo
             force=True,
         )
         if brand:
-            if resume:
+            if resume and catchup_days:
+                _rotation_mark_finished(brand, ok=False)
+            elif resume:
                 _requeue_unfinished_brand(brand, at_front=at_front)
             else:
                 _rotation_mark_finished(brand, ok=True)
@@ -2816,6 +2981,16 @@ def _run_report_job(*, brand: str | None = None, lane: str = "remote", fresh: bo
             return True
         # Часткова хвиля не зупиняє бренд: зберегли і беремо наступні SKU.
         saved = _persist_wave(report)
+        if catchup_days:
+            if catchup_brand_products(brand, full_catalog, days=int(catchup_days)):
+                return False
+            _finalize_ok(saved)
+            return True
+        if only_unparsed:
+            if unparsed_brand_products(brand, full_catalog):
+                return False
+            _finalize_ok(saved)
+            return True
         if not brand_still_has_unfinished(brand, full_catalog, saved):
             _finalize_ok(saved)
             return True
@@ -2833,6 +3008,8 @@ def _run_report_job(*, brand: str | None = None, lane: str = "remote", fresh: bo
                 brand,
                 full_catalog,
                 fresh=wave_fresh,
+                only_unparsed=only_unparsed and not wave_fresh and not catchup_days,
+                catchup_days=None if wave_fresh else catchup_days,
                 chunk_size=BRAND_CHUNK_SIZE,
                 rotate_chunks=True,
                 restart_if_complete=False,
@@ -2869,6 +3046,8 @@ def _run_report_job(*, brand: str | None = None, lane: str = "remote", fresh: bo
                         brand,
                         full_catalog,
                         fresh=False,
+                        only_unparsed=only_unparsed and not catchup_days,
+                        catchup_days=catchup_days,
                         chunk_size=BRAND_CHUNK_SIZE,
                         rotate_chunks=True,
                         restart_if_complete=False,
@@ -3549,6 +3728,13 @@ def _rotation_mark_finished(brand: str, *, ok: bool, error: str | None = None) -
         with _ROTATION_LOCK:
             state = _load_rotation()
             current = (state.get("current") or "").strip()
+            catchup = (state.get("catchup") or "").strip()
+            if catchup.lower() == brand.lower() and current.lower() != brand.lower():
+                state["catchup"] = None
+                _save_rotation(state)
+                return
+            if catchup.lower() == brand.lower():
+                state["catchup"] = None
             pending = [
                 b for b in (state.get("pending") or [])
                 if (b or "").strip().lower() != brand.lower()
@@ -3680,6 +3866,8 @@ def rotation_overview(*, brand: str | None = None) -> dict:
         ],
         "pending": list(state.get("pending") or []),
         "current": state.get("current"),
+        "catchup": state.get("catchup"),
+        "catchup_days": CATCHUP_DAYS,
         "built_for": state.get("built_for"),
         "running": running,
         "enabled_total": len(names),
@@ -3691,6 +3879,72 @@ def rotation_overview(*, brand: str | None = None) -> dict:
         "next": schedule["next"],
         "brand_schedule": schedule.get("brand"),
     }
+
+
+def next_catchup_brand(
+    names: list[str],
+    *,
+    skip: set[str] | None = None,
+    today: date | None = None,
+) -> tuple[str | None, int]:
+    """Бренд із найбільшою кількістю товарів без проходу за CATCHUP_DAYS."""
+    blocked = {item.strip().lower() for item in (skip or set()) if (item or "").strip()}
+    moment = today or _kyiv_today()
+    catalog = load_catalog()
+    best_name: str | None = None
+    best_count = 0
+    for name in names:
+        if not (name or "").strip() or name.strip().lower() in blocked:
+            continue
+        needle = name.strip().lower()
+        items = [p for p in catalog if (p.get("brand") or "").strip().lower() == needle]
+        count = len(catchup_brand_products(name, items, today=moment))
+        if count > best_count:
+            best_name, best_count = name, count
+    return best_name, best_count
+
+
+def _maybe_start_catchup(state: dict, names: list[str]) -> str | None:
+    """Вільний парсер добирає те, що основний прогін пропустив за останні 5 днів."""
+    try:
+        lane, _why = _pick_lane()
+        if not lane:
+            return None
+        skip: set[str] = set()
+        for job in _running_parser_jobs():
+            brand = (job.get("brand") or "").strip().lower()
+            if brand:
+                skip.add(brand)
+        current = (state.get("current") or "").strip().lower()
+        if current:
+            skip.add(current)
+        recorded = (state.get("catchup") or "").strip()
+        if recorded and recorded.lower() in skip:
+            return None
+        brand, count = next_catchup_brand(names, skip=skip)
+        if not brand:
+            if recorded:
+                state["catchup"] = None
+                _save_rotation(state)
+            return None
+        status, code = start_report(brand=brand, catchup=True)
+        if code != 200:
+            return None
+        state["catchup"] = brand
+        _save_rotation(state)
+        append_parse_event(
+            level="info",
+            kind="schedule",
+            brand=brand,
+            message=(
+                f"Допарсер «{brand}» ({LANE_LABELS.get(status.get('lane') or lane, lane)}): "
+                f"{count} товарів без проходу за {CATCHUP_DAYS} дн."
+            ),
+        )
+        return brand
+    except Exception:
+        logger.exception("Catch-up parser did not start")
+        return None
 
 
 def advance_parser_rotation() -> dict:
@@ -3782,6 +4036,9 @@ def _advance_parser_rotation_locked() -> dict:
             append_parse_event(level="info", kind="schedule", message=msg)
         pending = list(state.get("pending") or [])
         if not pending:
+            caught = _maybe_start_catchup(state, names)
+            if caught:
+                return {"action": "catchup", "brand": caught}
             return {"action": "empty"}
         attempts = 0
         while pending and attempts < 8:
@@ -3801,6 +4058,15 @@ def _advance_parser_rotation_locked() -> dict:
                         f"У черзі ще {len(pending)}"
                     ),
                 )
+                more, _why = _pick_lane()
+                caught = _maybe_start_catchup(state, names) if more else None
+                if caught:
+                    return {
+                        "action": "started",
+                        "brand": brand,
+                        "left": len(pending),
+                        "catchup": caught,
+                    }
                 more, _why = _pick_lane()
                 if more and pending:
                     continue
@@ -4030,6 +4296,8 @@ def start_report(
     lane: str | None = None,
     replace_busy: bool = False,
     fresh: bool = False,
+    only_unparsed: bool = False,
+    catchup: bool = False,
 ) -> tuple[dict, int]:
     """Запускає парсинг окремим процесом. Віддалений і локальний парсери можуть іти разом."""
     global _REPORT_STATUS, _LIVE_ROWS, _LIVE_BRAND, _JOB_LOG_HANDLE
@@ -4086,6 +4354,20 @@ def start_report(
                 message = f"У каталозі немає товарів бренду «{brand}»"
                 append_parse_event(level="error", kind="job", brand=brand, message=message)
                 return {"state": "error", "error": message}, 400
+            if catchup and not fresh:
+                pending = catchup_brand_products(brand, items)
+                if not pending:
+                    message = f"У «{brand}» немає товарів без проходу за {CATCHUP_DAYS} днів"
+                    append_parse_event(level="info", kind="job", brand=brand, message=message)
+                    return {"state": "done", "error": message, "brand": brand}, 400
+                total = len(pending)
+            elif only_unparsed and not fresh:
+                pending = unparsed_brand_products(brand, items)
+                if not pending:
+                    message = f"У «{brand}» немає товарів, які ще не парсились"
+                    append_parse_event(level="info", kind="job", brand=brand, message=message)
+                    return {"state": "done", "error": message, "brand": brand}, 400
+                total = len(pending)
         else:
             items = [p for p in catalog if (p.get("brand") or "").strip().lower() not in disabled]
             total = len(items)
@@ -4130,6 +4412,10 @@ def start_report(
             cmd = [sys.executable, "-u", str(script), brand or "", lane]
             if fresh:
                 cmd.append("fresh")
+            elif catchup:
+                cmd.append("catchup")
+            elif only_unparsed:
+                cmd.append("unparsed")
             proc = subprocess.Popen(
                 cmd,
                 cwd=str(ROOT),

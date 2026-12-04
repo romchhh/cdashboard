@@ -262,6 +262,103 @@ def test_deadline_cut_rows_queue_before_retries(monkeypatch):
     assert [item["id"] for item in pending] == [3, 2, 4]
 
 
+def test_only_unparsed_skips_products_that_already_answered(monkeypatch):
+    import web.parser_service as ps
+
+    rows = [
+        _finished(1),
+        _dead_row(2),
+        {
+            "id": 4,
+            "shops": {
+                "Makeup": {"status": "match", "price": 10, "url": "https://makeup.example/p"},
+                "B": {"status": "unavailable", "reason": "магазин завис під час запиту"},
+            },
+        },
+    ]
+    monkeypatch.setattr(ps, "load_brand_report", lambda brand: {"rows": rows})
+    items = [{"id": i, "brand": "Elemis"} for i in (1, 2, 3, 4)]
+    pending, offset = ps.products_for_brand_run(
+        "Elemis", items, only_unparsed=True, rotate_chunks=False, restart_if_complete=False,
+    )
+    assert [item["id"] for item in pending] == [2, 3]
+    assert offset == 2
+    done, _offset = ps.products_for_brand_run(
+        "Elemis",
+        [{"id": 1, "brand": "Elemis"}],
+        only_unparsed=True,
+        rotate_chunks=False,
+        restart_if_complete=True,
+    )
+    assert done == []
+
+
+def test_catchup_keeps_fresh_prices_and_takes_stale_or_missed(monkeypatch):
+    import web.parser_service as ps
+    from datetime import date
+
+    today = date(2026, 12, 4)
+    rows = [
+        {
+            "id": 1,
+            "parsed_at": "2026-12-03T10:00:00",
+            "shops": {"Makeup": {"status": "not_found"}},
+        },
+        {
+            "id": 2,
+            "parsed_at": "2026-11-01T10:00:00",
+            "shops": {"Makeup": {"status": "match", "price": 10, "url": "https://makeup.example/p"}},
+        },
+        _dead_row(3),
+        {
+            "id": 5,
+            "shops": {"Makeup": {"status": "not_found"}},
+        },
+    ]
+    monkeypatch.setattr(
+        ps,
+        "load_brand_report",
+        lambda brand: {"rows": rows, "generated_at": "2026-12-04T12:00:00"},
+    )
+    items = [{"id": i, "brand": "Elemis"} for i in (1, 2, 3, 4, 5)]
+    pending = ps.catchup_brand_products("Elemis", items, today=today)
+    assert [item["id"] for item in pending] == [2, 3, 4]
+    wave, _offset = ps.products_for_brand_run(
+        "Elemis", items, catchup_days=5, rotate_chunks=False, restart_if_complete=True,
+    )
+    assert [item["id"] for item in wave] == [2, 3, 4]
+
+
+def test_fresh_pass_stamps_today_and_old_rows_keep_their_date():
+    import web.parser_service as ps
+
+    fresh = {"id": 1, "shops": {"Makeup": {"status": "not_found"}}}
+    ps.stamp_row_parsed_at(fresh, None, fresh=True)
+    assert str(fresh["parsed_at"]).startswith(ps._kyiv_today().isoformat())
+    old = {"id": 2, "shops": {"Makeup": {"status": "not_found"}}}
+    ps.stamp_row_parsed_at(old, None, fresh=False, previous_report_at="2026-11-01T00:00:00")
+    assert old["parsed_at"] == "2026-11-01T00:00:00"
+    cut = _dead_row(3)
+    ps.stamp_row_parsed_at(cut, {"parsed_at": "2026-11-01T00:00:00"}, fresh=True)
+    assert ps.row_needs_catchup(cut, today=ps._kyiv_today(), report_at="2026-12-04") is True
+
+
+def test_catchup_finish_leaves_the_main_queue(monkeypatch):
+    import web.parser_service as ps
+
+    saved: dict = {}
+    monkeypatch.setattr(
+        ps,
+        "_load_rotation",
+        lambda: {"pending": ["Sesderma"], "current": "Sesderma", "catchup": "Elemis", "done": []},
+    )
+    monkeypatch.setattr(ps, "_save_rotation", lambda payload: saved.update(payload))
+    ps._rotation_mark_finished("Elemis", ok=True)
+    assert saved["pending"] == ["Sesderma"]
+    assert saved["current"] == "Sesderma"
+    assert saved["catchup"] is None
+
+
 def test_deadline_cut_wave_is_a_first_pass(monkeypatch):
     import web.parser_service as ps
 

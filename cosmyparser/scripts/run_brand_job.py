@@ -47,15 +47,18 @@ def _emergency_fail(brand: str | None, message: str) -> None:
 def main() -> None:
     brand = (sys.argv[1] if len(sys.argv) > 1 else "").strip() or None
     lane = (sys.argv[2] if len(sys.argv) > 2 else "remote").strip() or "remote"
-    fresh = (sys.argv[3] if len(sys.argv) > 3 else "").strip() == "fresh"
+    mode = (sys.argv[3] if len(sys.argv) > 3 else "").strip()
+    fresh = mode == "fresh"
+    only_unparsed = mode == "unparsed"
     if lane not in ("remote", "local"):
         lane = "remote"
     try:
-        from web.parser_service import _publish_status, _run_report_job
+        from web.parser_service import CATCHUP_DAYS, _publish_status, _run_report_job
     except Exception as exc:
         traceback.print_exc()
         _emergency_fail(brand, f"Не вдалося імпортувати парсер: {exc}")
         raise SystemExit(1) from exc
+    catchup_days = CATCHUP_DAYS if mode == "catchup" else None
 
     # Одразу фіксуємо живий pid, щоб веб не думав що воркер «зупинився» під час імпорту.
     try:
@@ -76,7 +79,13 @@ def main() -> None:
         raise SystemExit(1) from exc
 
     try:
-        _run_report_job(brand=brand, lane=lane, fresh=fresh)
+        _run_report_job(
+            brand=brand,
+            lane=lane,
+            fresh=fresh,
+            only_unparsed=only_unparsed,
+            catchup_days=catchup_days,
+        )
     except Exception as exc:
         traceback.print_exc()
         try:

@@ -36,6 +36,16 @@
                 <button type="submit" class="btn btn-primary" id="brandRunBtn" {% if not brand_enabled %}disabled title="Спочатку увімкніть бренд"{% endif %}>{{ ui_icon('refresh') }} {% if report %}Оновити моніторинг{% else %}Запустити моніторинг{% endif %}</button>
             </form>
             {% if report %}
+            <form method="post" action="/parser/brands/{{ brand_info.slug if brand_info else brand }}/run" onsubmit="return confirm('Допарсити лише товари, які ще не парсились? Уже зібрані ціни лишаються.');">
+                <input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}">
+                <input type="hidden" name="only_unparsed" value="1">
+                <button type="submit" class="btn btn-secondary" id="brandTailBtn" {% if not brand_enabled %}disabled title="Спочатку увімкніть бренд"{% endif %}>Допарсити не пропаршені</button>
+            </form>
+            <form method="post" action="/parser/brands/{{ brand_info.slug if brand_info else brand }}/run" onsubmit="return confirm('Допарсити товари, які не парсились останні 5 днів? Свіжі ціни лишаються.');">
+                <input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}">
+                <input type="hidden" name="catchup" value="1">
+                <button type="submit" class="btn btn-secondary" id="brandCatchupBtn" {% if not brand_enabled %}disabled title="Спочатку увімкніть бренд"{% endif %}>Допарсити за 5 днів</button>
+            </form>
             <form method="post" action="/parser/brands/{{ brand_info.slug if brand_info else brand }}/run" onsubmit="return confirm('Зібрати бренд заново з першого товару? Уже зібрані ціни буде перезаписано.');">
                 <input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}">
                 <input type="hidden" name="fresh" value="1">
@@ -715,6 +725,10 @@
     box.hidden = false;
     if (hint) hint.hidden = true;
     if (btn) { btn.disabled = true; btn.textContent = 'Парсинг…'; }
+    var tailBtn = document.getElementById('brandTailBtn');
+    if (tailBtn) tailBtn.disabled = true;
+    var catchBtn = document.getElementById('brandCatchupBtn');
+    if (catchBtn) catchBtn.disabled = true;
     var stopForm = document.getElementById('brandStopForm');
     if (stopForm) stopForm.hidden = false;
     var phase = st.phase || '';
@@ -793,6 +807,10 @@
         if (errBox) { errBox.hidden = false; errBox.className = 'parser-alert parser-alert--ok'; errBox.textContent = 'Парсинг зупинено.'; }
         var stopBtn = document.getElementById('brandRunBtn');
         if (stopBtn) { stopBtn.disabled = false; stopBtn.textContent = 'Запустити моніторинг'; }
+        var tailStop = document.getElementById('brandTailBtn');
+        if (tailStop) tailStop.disabled = false;
+        var catchStop = document.getElementById('brandCatchupBtn');
+        if (catchStop) catchStop.disabled = false;
         setTimeout(function () { location.replace(location.pathname); }, 600);
         return;
       }
@@ -809,6 +827,10 @@
         if (errBox) { errBox.hidden = false; errBox.textContent = 'Помилка парсингу: ' + (msg || 'невідома'); }
         var btn = document.getElementById('brandRunBtn');
         if (btn) { btn.disabled = false; btn.textContent = 'Запустити моніторинг'; }
+        var tailErr = document.getElementById('brandTailBtn');
+        if (tailErr) tailErr.disabled = false;
+        var catchErr = document.getElementById('brandCatchupBtn');
+        if (catchErr) catchErr.disabled = false;
         return;
       }
       if (st.state === 'done') {

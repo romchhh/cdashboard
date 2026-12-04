@@ -295,6 +295,8 @@ async def parser_brand_run(
     brand_slug: str,
     _csrf: None = Depends(verify_csrf_dependency),
     fresh: str = Form(""),
+    only_unparsed: str = Form(""),
+    catchup: str = Form(""),
 ):
     brand = ps.brand_from_slug(unquote(brand_slug))
     if not brand:
@@ -303,6 +305,8 @@ async def parser_brand_run(
         ps.start_report,
         brand=brand,
         fresh=(fresh or "").strip().lower() in ("1", "true", "yes", "on"),
+        only_unparsed=(only_unparsed or "").strip().lower() in ("1", "true", "yes", "on"),
+        catchup=(catchup or "").strip().lower() in ("1", "true", "yes", "on"),
     )
     if code == 409 and (status.get("brand") or "").strip().lower() == (brand or "").strip().lower():
         return RedirectResponse(

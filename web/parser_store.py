@@ -246,6 +246,7 @@ def _ensure_column(conn: sqlite3.Connection, table: str, column: str, ddl: str) 
 def _ensure_schema_extras(conn: sqlite3.Connection) -> None:
     _ensure_column(conn, "rotation_state", "meta_json", "TEXT")
     _ensure_column(conn, "report_rows", "attempts", "INTEGER")
+    _ensure_column(conn, "report_rows", "parsed_at", "TEXT")
     _ensure_column(conn, "report_shops", "parsed_at", "TEXT")
     _ensure_column(conn, "report_shops", "kept", "INTEGER")
     conn.commit()
@@ -564,6 +565,7 @@ def save_report(scope: str, report: dict) -> None:
                     1 if row.get("partial") else 0 if "partial" in row else None,
                     row.get("error"),
                     _i(row.get("attempts")),
+                    row.get("parsed_at"),
                 )
             )
             shops = row.get("shops") or {}
@@ -620,8 +622,8 @@ def save_report(scope: str, report: dict) -> None:
                 product_id, option_value, image_url, product_url, ref_volume, found, found_label,
                 shops_with_brand, market_min, min_site, min_url, market_median, market_avg, market_max,
                 diff_min_uah, diff_min_pct, diff_median_pct, rank, rank_label, price_position, advice,
-                partial, error, attempts
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                partial, error, attempts, parsed_at
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             row_params,
         )
@@ -741,6 +743,8 @@ def _assemble_report(conn: sqlite3.Connection, scope: str) -> dict | None:
             item["partial"] = bool(row["partial"])
         if row["attempts"]:
             item["attempts"] = int(row["attempts"])
+        if "parsed_at" in row.keys() and row["parsed_at"]:
+            item["parsed_at"] = row["parsed_at"]
         rows.append(item)
     return {
         "generated_at": header["generated_at"],
@@ -1513,8 +1517,8 @@ def _import_report(conn: sqlite3.Connection, scope: str, report: dict) -> None:
                 product_id, option_value, image_url, product_url, ref_volume, found, found_label,
                 shops_with_brand, market_min, min_site, min_url, market_median, market_avg, market_max,
                 diff_min_uah, diff_min_pct, diff_median_pct, rank, rank_label, price_position, advice,
-                partial, error, attempts
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                partial, error, attempts, parsed_at
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             (
                 scope,
@@ -1550,6 +1554,7 @@ def _import_report(conn: sqlite3.Connection, scope: str, report: dict) -> None:
                 1 if row.get("partial") else 0 if "partial" in row else None,
                 row.get("error"),
                 _i(row.get("attempts")),
+                row.get("parsed_at"),
             ),
         )
         shops = row.get("shops") or {}
