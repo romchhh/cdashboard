@@ -368,8 +368,20 @@ def _shops_to_payload(shops: dict, skip: set) -> dict:
 
 
 def _skipped_without_request(info: dict) -> bool:
+    """Магазин не встигли спитати: дедлайн, зависання або обірвана черга.
+
+    «Занадто повільно» навмисно не чіпаємо — повтор лише розтягує той самий пропуск.
+    """
     reason = str(info.get("reason") or "")
-    return reason == HUNG_SITE_REASON or "пропущено в цьому прогоні" in reason
+    if "занадто повільно" in reason:
+        return False
+    if reason == HUNG_SITE_REASON or "завис" in reason:
+        return True
+    if "пропущено в цьому прогоні" in reason:
+        return True
+    if "не відповів за" in reason or reason.strip() == "не відповів":
+        return True
+    return False
 
 
 def _site_rank(name: str) -> tuple:
@@ -398,6 +410,7 @@ def _retry_row(row: dict, sites: list, samples: tuple) -> None:
             samples=samples,
             site_names=tuple(sites),
             max_workers=2,
+            catalog=True,
         )
     except CatalogRunCancelled:
         raise
@@ -784,6 +797,7 @@ def run_catalog(
                 our_price=product.get("our_price"),
                 samples=samples_by_brand.get(brand, ()),
                 on_site=on_site,
+                catalog=True,
             )
             return idx, _live_row(product, payload, partial=False)
         except CatalogRunCancelled:

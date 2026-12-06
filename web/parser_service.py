@@ -890,9 +890,11 @@ def _catalog_row(
     option_value: str | None = None,
     product_option_value_id: int | None = None,
     image_url: str | None = None,
+    stock_qty: int | float | None = None,
+    stock_status: str | None = None,
 ) -> dict:
     pov = product_option_value_id
-    return {
+    row = {
         "id": item_id,
         "product_id": product_id,
         "model": (model or "").strip() or None,
@@ -905,7 +907,26 @@ def _catalog_row(
         "product_option_value_id": pov,
         "image_url": image_url,
         "product_url": _cosmy_product_url(product_id, product_option_value_id=pov),
+        "stock_qty": stock_qty,
+        "stock_status": stock_status or None,
     }
+    row["supplier_out"] = supplier_out_of_stock(row)
+    return row
+
+
+def supplier_out_of_stock(row: dict | None) -> bool:
+    """Нашого залишку немає: кількість ≤ 0 або статус «немає в наявності»."""
+    if not isinstance(row, dict):
+        return False
+    qty = row.get("stock_qty")
+    if qty is not None and qty != "":
+        try:
+            if float(qty) <= 0:
+                return True
+        except (TypeError, ValueError):
+            pass
+    status = str(row.get("stock_status") or "").strip().lower()
+    return "немає в наявності" in status or "немає у наявності" in status
 
 
 async def load_catalog_from_feed() -> list[dict]:
@@ -965,6 +986,8 @@ async def load_catalog_from_feed() -> list[dict]:
                         option_value=vol or None,
                         product_option_value_id=opt.product_option_value_id,
                         image_url=opt.option_image_url or product.image_url,
+                        stock_qty=opt.stock_qty if opt.stock_qty is not None else product.stock_qty,
+                        stock_status=opt.stock_status or product.stock_status,
                     )
                 )
             continue
@@ -988,6 +1011,8 @@ async def load_catalog_from_feed() -> list[dict]:
                 our_price=price,
                 product_id=product.product_id,
                 image_url=product.image_url,
+                stock_qty=product.stock_qty,
+                stock_status=product.stock_status,
             )
         )
     return rows
@@ -1118,6 +1143,9 @@ def merge_brand_rows(brand: str, report: dict | None) -> list[dict]:
             row["image_url"] = item.get("image_url") or row.get("image_url")
             row["product_url"] = _catalog_item_product_url({**row, **item})
             row["product_id"] = item.get("product_id") or row.get("product_id")
+            row["stock_qty"] = item.get("stock_qty")
+            row["stock_status"] = item.get("stock_status")
+            row["supplier_out"] = supplier_out_of_stock(item)
             row["from_report"] = True
             mark_row_coverage_state(row)
             merged.append(row)
@@ -1432,9 +1460,10 @@ def compute_price_stats(rows: list[dict] | None) -> dict:
     # якщо це чистий звіт без from_report — усі рядки зпаршені
     if not parsed and rows and any(r.get("position") or r.get("diff_min_pct") is not None for r in rows):
         parsed = list(rows)
+    priced = [r for r in parsed if not supplier_out_of_stock(r)]
 
     diffs: list[float] = []
-    for r in parsed:
+    for r in priced:
         v = r.get("diff_min_pct")
         if v is None:
             continue
@@ -1446,10 +1475,10 @@ def compute_price_stats(rows: list[dict] | None) -> dict:
     cheaper = sum(1 for d in diffs if d < -0.5)  # ми дешевші за мін. ринку
     at_min = sum(1 for d in diffs if -0.5 <= d <= 3)
     dearer = sum(1 for d in diffs if d > 3)
-    no_market = len(parsed) - len(diffs)
+    no_market = len(priced) - len(diffs)
 
     positions: dict[str, int] = {}
-    for r in parsed:
+    for r in priced:
         pos = (r.get("position") or "").strip()
         if pos:
             positions[pos] = positions.get(pos, 0) + 1
@@ -1660,6 +1689,28 @@ def row_has_unanswered_shop(row: dict) -> bool:
     return any(_shop_unanswered(info) for info in shops.values() if isinstance(info, dict))
 
 
+def row_has_skipped_shop(row: dict) -> bool:
+    """Дедлайн, зависання або «сайт не відповів» — магазин ще треба добрати."""
+    return row_has_unanswered_shop(row)
+
+
+def _shop_unasked(info: dict) -> bool:
+    """Запит до магазину обірвали, перш ніж він встиг відповісти."""
+    reason = str(info.get("reason") or "")
+    if "занадто повільно" in reason:
+        return False
+    if "не відповів за" in reason or "завис" in reason:
+        return True
+    return reason.strip() == "не відповів"
+
+
+def row_has_unasked_shop(row: dict | None) -> bool:
+    shops = row.get("shops") if isinstance(row, dict) else None
+    if not isinstance(shops, dict):
+        return False
+    return any(_shop_unasked(info) for info in shops.values() if isinstance(info, dict))
+
+
 def _shop_deadline_cut(info: dict) -> bool:
     return "не відповів за" in str(info.get("reason") or "")
 
@@ -1691,10 +1742,10 @@ def row_was_deadline_cut(row: dict) -> bool:
 
 
 def note_search_attempt(row: dict) -> None:
-    """Живий прохід, де магазин мовчав. Обріз дедлайном спробою не рахується."""
+    """Живий прохід, де магазин мовчав. Обріз дедлайном і обірваний запит спробою не рахуються."""
     if not isinstance(row, dict):
         return
-    if not row_has_unanswered_shop(row) or row_was_deadline_cut(row):
+    if not row_has_unanswered_shop(row) or row_was_deadline_cut(row) or row_has_unasked_shop(row):
         return
     try:
         attempts = int(row.get("attempts") or 0)
@@ -1726,6 +1777,24 @@ def _shop_has_saved_hit(info: dict | None) -> bool:
     if str(info.get("status") or "") not in _SAVED_HIT_STATUSES:
         return False
     return info.get("price") is not None or bool(info.get("url"))
+
+
+_REAL_ANSWER_STATUSES = frozenset({"not_found", "no_brand"})
+
+
+def row_has_real_answer(row: dict | None) -> bool:
+    """Збіг, not_found або no_brand. Стіна пропусків відповіддю не є."""
+    shops = row.get("shops") if isinstance(row, dict) else None
+    if not isinstance(shops, dict):
+        return False
+    for info in shops.values():
+        if not isinstance(info, dict):
+            continue
+        if _shop_has_saved_hit(info):
+            return True
+        if str(info.get("status") or "") in _REAL_ANSWER_STATUSES:
+            return True
+    return False
 
 
 def retain_previous_shop_hits(row: dict, prev: dict | None, *, parsed_at: str | None = None) -> bool:
@@ -1820,7 +1889,7 @@ def pending_brand_products(brand: str, items: list[dict]) -> list[dict]:
         shops = row.get("shops") if isinstance(row, dict) else None
         if not isinstance(shops, dict) or not shops:
             fresh.append(item)
-        elif row_was_deadline_cut(row):
+        elif row_was_deadline_cut(row) or row_has_unasked_shop(row):
             cutoff.append(item)
         else:
             retry.append(item)
@@ -1828,7 +1897,7 @@ def pending_brand_products(brand: str, items: list[dict]) -> list[dict]:
 
 
 def unparsed_brand_products(brand: str, items: list[dict]) -> list[dict]:
-    """Лише SKU без живого проходу: немає відповіді магазину або обріз дедлайном."""
+    """SKU без живого проходу і ті, де магазини обрізало, навіть якщо одна ціна вже є."""
     report = load_brand_report(brand) if brand else None
     if not report:
         return list(items)
@@ -1843,14 +1912,19 @@ def unparsed_brand_products(brand: str, items: list[dict]) -> list[dict]:
         if row is None:
             row = by_id.get(str(item.get("id")))
         shops = row.get("shops") if isinstance(row, dict) else None
-        if not isinstance(shops, dict) or not shops or row_was_deadline_cut(row):
+        if (
+            not isinstance(shops, dict)
+            or not shops
+            or row_was_deadline_cut(row)
+            or row_has_unasked_shop(row)
+        ):
             pending.append(item)
     return pending
 
 
 def row_parsed_day(row: dict | None, *, report_at: str | None = None) -> date | None:
-    """День живого проходу. Обріз дедлайном і порожній рядок дати не мають."""
-    if not isinstance(row, dict) or row_was_deadline_cut(row):
+    """День живого проходу. Обріз, пропуск і порожній рядок дати не мають."""
+    if not isinstance(row, dict) or row_was_deadline_cut(row) or not row_has_real_answer(row):
         return None
     shops = row.get("shops")
     if not isinstance(shops, dict) or not shops:
@@ -1877,6 +1951,17 @@ def row_needs_catchup(
     report_at: str | None = None,
     days: int = CATCHUP_DAYS,
 ) -> bool:
+    if isinstance(row, dict) and row_has_unasked_shop(row):
+        return True
+    if isinstance(row, dict) and row_has_unanswered_shop(row):
+        try:
+            attempts = int(row.get("attempts") or 0)
+        except (TypeError, ValueError):
+            attempts = 0
+        if attempts < PARSE_ATTEMPTS:
+            return True
+        if not row_has_real_answer(row):
+            return False
     parsed = row_parsed_day(row, report_at=report_at)
     if parsed is None:
         return True
@@ -1919,8 +2004,7 @@ def stamp_row_parsed_at(
     """Живий прохід отримує сьогоднішню дату. Старі рядки лишають свою, щоб новий звіт їх не омолодив."""
     if not isinstance(row, dict):
         return
-    shops = row.get("shops")
-    real = isinstance(shops, dict) and bool(shops) and not row_was_deadline_cut(row)
+    real = row_has_real_answer(row)
     if fresh and real:
         row["parsed_at"] = _kyiv_now().isoformat(timespec="seconds")
         return
@@ -2104,6 +2188,9 @@ def slim_row(row: dict) -> dict:
         "from_report": row.get("from_report", True),
         "partial": bool(row.get("partial")),
         "unfinished": bool(row.get("unfinished")),
+        "stock_qty": row.get("stock_qty"),
+        "stock_status": row.get("stock_status"),
+        "supplier_out": bool(row.get("supplier_out")) or supplier_out_of_stock(row),
     }
 
 
@@ -2964,7 +3051,7 @@ def _run_report_job(
             if not isinstance(row, dict):
                 continue
             if row.get("id") in wanted or str(row.get("id")) in wanted:
-                if row_was_deadline_cut(row):
+                if row_was_deadline_cut(row) or row_has_unasked_shop(row):
                     mark_row_coverage_state(row)
                     continue
                 row["attempts"] = PARSE_ATTEMPTS

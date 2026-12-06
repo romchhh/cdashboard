@@ -1914,8 +1914,9 @@ async def procurement_brand_detail(
         {
             "date": (h.get("date_label") or h["date"].strftime("%d.%m")),
             "sales": h["sales"],
-            "stock": h["stock"],
+            "stock": None if h.get("stock") is None else int(h["stock"]),
             "revenue": h["revenue"],
+            "frozen": None if h.get("frozen") is None else round(float(h.get("frozen") or 0), 2),
         }
         for h in history_raw
     ]

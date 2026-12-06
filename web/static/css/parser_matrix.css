@@ -361,6 +361,7 @@ a.pmx-pname:hover { color: #1d4ed8; text-decoration: underline; }
 }
 .pmx-tag--vol { background: #e0f2fe; color: #075985; }
 .pmx-tag--pending { background: #f1f5f9; color: #94a3b8; border: 1px dashed #cbd5e1; }
+.pmx-tag--supplier { background: #fef3c7; color: #92400e; }
 
 .pmx-our { font-weight: 750; font-size: 0.86rem; font-variant-numeric: tabular-nums; color: #0f172a; }
 

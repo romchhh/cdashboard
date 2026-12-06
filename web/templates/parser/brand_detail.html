@@ -194,6 +194,13 @@
     return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
   }
   function parsedRow(r) { return !!r.from_report; }
+  function supplierOut(r) {
+    if (!r) return false;
+    if (r.supplier_out) return true;
+    if (r.stock_qty != null && r.stock_qty !== '' && Number(r.stock_qty) <= 0) return true;
+    var st = String(r.stock_status || '').toLowerCase();
+    return st.indexOf('немає в наявності') !== -1 || st.indexOf('немає у наявності') !== -1;
+  }
   function stillWaiting(r, an) { return !!r.unfinished && !(an && an.found); }
 
   /* Перекваліфікація: битий URL/title, ×2 ціна, слабкий score → не в статистиці. */
@@ -407,6 +414,7 @@
     if (r.model) meta += '<span class="pmx-tag">' + esc(r.model) + '</span>';
     if (r.option_value) meta += '<span class="pmx-tag pmx-tag--vol">' + esc(r.option_value) + '</span>';
     else if (r.ref_volume) meta += '<span class="pmx-tag pmx-tag--vol">' + esc(r.ref_volume) + '</span>';
+    if (supplierOut(r)) meta += '<span class="pmx-tag pmx-tag--supplier">немає у постачальника</span>';
     if (stillWaiting(r, an)) meta += '<span class="pmx-tag pmx-tag--pending">ще не парсилось</span>';
     else if (r.partial) meta += '<span class="pmx-tag pmx-tag--pending">шукаю</span>';
     else if (pending) meta += '<span class="pmx-tag pmx-tag--pending">очікує</span>';
@@ -500,7 +508,9 @@
     var el = document.getElementById('pmxKpis');
     if (!el) return;
     var parsed = ROWS.filter(parsedRow);
+    var priced = parsed.filter(function (r) { return !supplierOut(r); });
     var n = parsed.length;
+    var priceN = priced.length;
     var f0 = 0, f1 = 0, f2p = 0, sumFound = 0, sumOdd = 0, sumWeak = 0;
     var cheaper = 0, softCheap = 0, at = 0, dearer = 0, nodata = 0, check = 0;
     var sumD = 0, cntD = 0, ds = [], dsStrong = [];
@@ -524,14 +534,16 @@
       sumOdd += an.odd;
       sumWeak += an.weak;
       if (an.found >= 2) f2p++; else if (an.found === 1) f1++; else f0++;
-      if (an.delta == null) nodata++;
-      else {
-        ds.push(an.delta); sumD += an.delta; cntD++;
-        if (an.reliable) dsStrong.push(an.delta);
-        if (an.position === 'перевірте збіг' || an.position === 'умовно дешевше') check++;
-        else if (an.delta < -0.5) { cheaper++; if (an.reliable) softCheap++; }
-        else if (an.delta <= 3) at++;
-        else dearer++;
+      if (!supplierOut(r)) {
+        if (an.delta == null) nodata++;
+        else {
+          ds.push(an.delta); sumD += an.delta; cntD++;
+          if (an.reliable) dsStrong.push(an.delta);
+          if (an.position === 'перевірте збіг' || an.position === 'умовно дешевше') check++;
+          else if (an.delta < -0.5) { cheaper++; if (an.reliable) softCheap++; }
+          else if (an.delta <= 3) at++;
+          else dearer++;
+        }
       }
       an.matches.forEach(function (m) { siteHits[m.site] = (siteHits[m.site] || 0) + 1; });
       var our = r.our_price != null ? Number(r.our_price) : null;
@@ -570,7 +582,7 @@
       '<div class="pmx-sub">слабкий score: <b>' + sumWeak + '</b> · підозріла ціна (±65%): <b>' + sumOdd + '</b></div></div>';
     html += '<div class="pmx-card"><div class="pmx-card-head"><span>Ціни vs ринок</span><span>медіана (надійні) ' + (medStrong == null ? '—' : fmtPct(medStrong)) + '</span></div>' +
       '<div class="pmx-big ' + dCls + '">' + (medStrong != null ? fmtPct(medStrong) : (avgD == null ? '—' : fmtPct(avgD))) + '<small>Δ до мін.</small></div>' +
-      '<div class="pmx-stack">' + seg('pmx-seg-green', cheaper, n) + seg('pmx-seg-violet', check, n) + seg('pmx-seg-blue', at, n) + seg('pmx-seg-red', dearer, n) + seg('pmx-seg-grey', nodata, n) + '</div>' +
+      '<div class="pmx-stack">' + seg('pmx-seg-green', cheaper, priceN) + seg('pmx-seg-violet', check, priceN) + seg('pmx-seg-blue', at, priceN) + seg('pmx-seg-red', dearer, priceN) + seg('pmx-seg-grey', nodata, priceN) + '</div>' +
       '<div class="pmx-legend-inline"><span style="--dot:#22c55e">дешевші: <b>' + cheaper + '</b></span><span style="--dot:#8b5cf6">умовні: <b>' + check + '</b></span><span style="--dot:#3b82f6">≈ ринок: <b>' + at + '</b></span><span style="--dot:#ef4444">дорожчі: <b>' + dearer + '</b></span></div>' +
       '<div class="pmx-sub">усі порівняння медіана ' + (medD == null ? '—' : fmtPct(medD)) + (softCheap ? ' · з ≥2 магазинами дешевші: <b>' + softCheap + '</b>' : '') + '</div></div>';
     html += '<div class="pmx-card"><div class="pmx-card-head"><span>Якість по магазинах</span><span>' + tops.length + ' з надійними збігами</span></div>' +
@@ -701,8 +713,14 @@
     }
     var first = !ROWS[i].from_report;
     var keepUrl = ROWS[i].product_url;
+    var keepQty = ROWS[i].stock_qty;
+    var keepStatus = ROWS[i].stock_status;
+    var keepOut = ROWS[i].supplier_out;
     var merged = Object.assign({}, ROWS[i], row, { from_report: true });
     if (!merged.product_url && keepUrl) merged.product_url = keepUrl;
+    if ((row.stock_qty == null || row.stock_qty === '') && keepQty != null) merged.stock_qty = keepQty;
+    if (!row.stock_status && keepStatus) merged.stock_status = keepStatus;
+    if (!row.supplier_out && keepOut) merged.supplier_out = keepOut;
     delete merged._an;
     merged._liveSig = sig;
     ROWS[i] = merged;

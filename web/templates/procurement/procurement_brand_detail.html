@@ -93,7 +93,7 @@
                        class="horizon-btn {% if history_days_selected == d %}active{% endif %}">{{ d }}д</a> {% endfor %}
                 </div> <div style="display:flex;gap:6px;flex-wrap:wrap;"> <a href="/procurement/brand/{{ brand_data.brand.id }}?history_days={{ history_days_selected }}&history_granularity=day"
                        class="horizon-btn {% if history_granularity_selected == 'day' %}active{% endif %}">День</a> <a href="/procurement/brand/{{ brand_data.brand.id }}?history_days={{ history_days_selected }}&history_granularity=week"
-                       class="horizon-btn {% if history_granularity_selected == 'week' %}active{% endif %}">Тиждень</a> </div> </div> </div> <div class="chart-canvas"> <canvas id="salesChart"></canvas> </div> </div> <div class="chart-container"> <h2 class="chart-title">Динаміка залишків</h2> <div class="chart-canvas"> <canvas id="stockChart"></canvas> </div> </div> <div class="chart-container"> <h2 class="chart-title">Виручка</h2> <div class="chart-canvas"> <canvas id="revenueChart"></canvas> </div> </div> {% endif %}
+                       class="horizon-btn {% if history_granularity_selected == 'week' %}active{% endif %}">Тиждень</a> </div> </div> </div> <div class="chart-canvas"> <canvas id="salesChart"></canvas> </div> </div> <div class="chart-container"> <h2 class="chart-title">Динаміка залишків і заморожених коштів</h2> <div class="chart-canvas"> <canvas id="stockChart"></canvas> </div> </div> <div class="chart-container"> <h2 class="chart-title">Виручка</h2> <div class="chart-canvas"> <canvas id="revenueChart"></canvas> </div> </div> {% endif %}
 
     <!-- Динаміка попиту --> {% if brand_analytics %}
     <div class="detail-section"> <h2 class="detail-section-title">Динаміка попиту</h2> <div class="stats-grid"> <div class="stat-item"> <span class="stat-label">Середній продаж (7д)</span> <span class="stat-value">{{ "%.2f"|format(brand_analytics.avg_daily_sales_7d or 0) }} шт/день</span> </div> <div class="stat-item"> <span class="stat-label">Середній продаж (30д)</span> <span class="stat-value">{{ "%.2f"|format(brand_analytics.avg_daily_sales_30d or 0) }} шт/день</span> </div> <div class="stat-item"> <span class="stat-label">Середній продаж (90д)</span> <span class="stat-value">{{ "%.2f"|format(brand_analytics.avg_daily_sales_90d or 0) }} шт/день</span> </div> {% macro trend_badge(value, label) %}
@@ -235,26 +235,41 @@ new Chart(document.getElementById('salesChart'), {
     }
 });
 
-// Графік залишків
+// Графік залишків і заморожених коштів
 new Chart(document.getElementById('stockChart'), {
     type: 'line',
     data: {
         labels: historyData.map(d => d.date),
         datasets: [{
             label: 'Залишок (шт)',
-            data: historyData.map(d => d.stock),
+            data: historyData.map(d => d.stock == null ? null : Number(d.stock)),
             borderColor: '#10b981',
             backgroundColor: 'rgba(16, 185, 129, 0.1)',
+            yAxisID: 'yStock',
             tension: 0.4,
             fill: true,
-            borderWidth: 2
+            borderWidth: 2,
+            spanGaps: true
+        }, {
+            label: 'Заморожено (₴)',
+            data: historyData.map(d => d.frozen == null ? null : Number(d.frozen)),
+            borderColor: '#ec4899',
+            backgroundColor: 'rgba(236, 72, 153, 0.06)',
+            yAxisID: 'yFrozen',
+            tension: 0.35,
+            fill: false,
+            borderWidth: 2,
+            spanGaps: true
         }]
     },
     options: {
         responsive: true,
         maintainAspectRatio: false,
-        plugins: { legend: { display: false } },
-        scales: { y: { beginAtZero: true } }
+        plugins: { legend: { display: true } },
+        scales: {
+            yStock: { type: 'linear', position: 'left', beginAtZero: false, grace: '12%', title: { display: true, text: 'Залишок, шт' } },
+            yFrozen: { type: 'linear', position: 'right', beginAtZero: false, grace: '12%', grid: { drawOnChartArea: false }, title: { display: true, text: 'Заморожено, ₴' } }
+        }
     }
 });
 

@@ -4990,12 +4990,14 @@ def search_all(
     on_site: Optional[Callable] = None,
     max_workers: Optional[int] = None,
     site_names: Optional[tuple] = None,
+    catalog: bool = False,
 ) -> dict:
     reset_site_strikes()
     hits = []
     misses = []
-    # Дедлайн на весь товар ріже хвіст черги. Лишаємо його лише повтору одного магазину.
-    narrow = bool(site_names) and len(tuple(site_names)) == 1
+    # Каталог і ремонт пачки дедлайн не беруть: він ріже хвіст черги.
+    # «не відповів за N с» лишається лише ручному повтору одного магазину.
+    narrow = (not catalog) and bool(site_names) and len(tuple(site_names)) == 1
     limit = deadline if narrow and deadline and deadline > 0 else None
 
     cancelled: BaseException | None = None

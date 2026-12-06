@@ -239,7 +239,13 @@ def test_deadline_cut_does_not_count_as_an_attempt():
         "shops": {"A": {"status": "unavailable", "reason": "магазин завис під час запиту"}},
     }
     ps.note_search_attempt(hung)
-    assert hung["attempts"] == 1
+    assert hung.get("attempts") in (None, 0)
+    asked = {
+        "id": 7,
+        "shops": {"A": {"status": "unavailable", "reason": "сайт не відповів"}},
+    }
+    ps.note_search_attempt(asked)
+    assert asked["attempts"] == 1
 
 
 def test_deadline_cut_rows_queue_before_retries(monkeypatch):
@@ -281,8 +287,8 @@ def test_only_unparsed_skips_products_that_already_answered(monkeypatch):
     pending, offset = ps.products_for_brand_run(
         "Elemis", items, only_unparsed=True, rotate_chunks=False, restart_if_complete=False,
     )
-    assert [item["id"] for item in pending] == [2, 3]
-    assert offset == 2
+    assert [item["id"] for item in pending] == [2, 3, 4]
+    assert offset == 1
     done, _offset = ps.products_for_brand_run(
         "Elemis",
         [{"id": 1, "brand": "Elemis"}],
@@ -327,6 +333,58 @@ def test_catchup_keeps_fresh_prices_and_takes_stale_or_missed(monkeypatch):
         "Elemis", items, catchup_days=5, rotate_chunks=False, restart_if_complete=True,
     )
     assert [item["id"] for item in wave] == [2, 3, 4]
+
+
+def test_priced_row_with_skipped_shops_stays_in_catchup(monkeypatch):
+    import web.parser_service as ps
+    from datetime import date
+
+    today = date(2026, 12, 5)
+    rows = [
+        {
+            "id": 1,
+            "parsed_at": "2026-12-05T19:00:00",
+            "shops": {
+                "Makeup": {"status": "match", "price": 100, "url": "https://makeup.example/p"},
+                "B": {"status": "unavailable", "reason": "не відповів за 230 с"},
+                "C": {"status": "unavailable", "reason": "не відповів за 30 с"},
+            },
+        },
+        {
+            "id": 2,
+            "parsed_at": "2026-12-05T19:00:00",
+            "shops": {
+                "Makeup": {"status": "match", "price": 80, "url": "https://makeup.example/q"},
+                "B": {"status": "unavailable", "reason": "магазин завис під час запиту"},
+            },
+        },
+        {
+            "id": 3,
+            "shops": {
+                "A": {"status": "unavailable", "reason": "сайт не відповів"},
+                "B": {"status": "unavailable", "reason": "сайт не відповів"},
+            },
+        },
+        {
+            "id": 4,
+            "parsed_at": "2026-12-05T10:00:00",
+            "shops": {"Makeup": {"status": "not_found"}},
+        },
+    ]
+    monkeypatch.setattr(
+        ps,
+        "load_brand_report",
+        lambda brand: {"rows": rows, "generated_at": "2026-12-05T19:29:00"},
+    )
+    pending = ps.catchup_brand_products("Davroe", [{"id": i, "brand": "Davroe"} for i in (1, 2, 3, 4)], today=today)
+    assert [item["id"] for item in pending] == [1, 2, 3]
+    wall = dict(rows[2])
+    ps.stamp_row_parsed_at(wall, None, fresh=True, previous_report_at="2026-12-05T19:29:00")
+    assert not wall.get("parsed_at")
+    assert ps.row_parsed_day(wall, report_at="2026-12-05T19:29:00") is None
+    sealed = dict(rows[2])
+    sealed["attempts"] = ps.PARSE_ATTEMPTS
+    assert ps.row_needs_catchup(sealed, today=today, report_at="2026-12-05T19:29:00") is False
 
 
 def test_fresh_pass_stamps_today_and_old_rows_keep_their_date():
@@ -387,6 +445,10 @@ def test_catalog_search_ignores_a_product_deadline(monkeypatch):
     plain = cp.search_all("Elemis cream")
     plain_reasons = [row.get("reason") or "" for row in plain["results"] + plain["misses"]]
     assert all("не відповів за 85" not in reason for reason in plain_reasons)
+    repair = cp.search_all("Elemis cream", deadline=0.05, site_names=("Slow",), catalog=True)
+    repair_reasons = [row.get("reason") or "" for row in repair["results"] + repair["misses"]]
+    assert all("не відповів за" not in reason for reason in repair_reasons)
+    assert repair["misses"][0]["status"] == "not_found"
     assert cp.CATALOG_PRODUCT_DEADLINE is None
 
 
@@ -395,6 +457,73 @@ def test_single_shop_retry_may_use_a_deadline(monkeypatch):
     monkeypatch.setattr(cp, "search_one_site", _slow_not_found)
     payload = cp.search_all("Elemis cream", deadline=0.05, site_names=("Slow",))
     assert any("не відповів за" in (row.get("reason") or "") for row in payload["misses"])
+
+
+def test_supplier_out_stays_visible_and_leaves_price_stats(monkeypatch):
+    import web.parser_service as ps
+
+    row = ps._catalog_row(
+        item_id=1,
+        brand="Elemis",
+        name="Cream",
+        name_uk="",
+        query="Elemis cream",
+        model="100",
+        our_price=100,
+        stock_qty=0,
+        stock_status="Немає в наявності",
+    )
+    assert row["supplier_out"] is True
+    instock = ps._catalog_row(
+        item_id=2,
+        brand="Elemis",
+        name="Serum",
+        name_uk="",
+        query="Elemis serum",
+        model="200",
+        our_price=80,
+        stock_qty=4,
+        stock_status="В наявності",
+    )
+    assert instock["supplier_out"] is False
+    status_only = {"stock_qty": None, "stock_status": "немає в наявності"}
+    assert ps.supplier_out_of_stock(status_only) is True
+    assert ps.supplier_out_of_stock({"stock_qty": None, "stock_status": None}) is False
+
+    monkeypatch.setattr(ps, "catalog_for_brand", lambda brand: [row, instock])
+    merged = ps.merge_brand_rows(
+        "Elemis",
+        {
+            "rows": [
+                {
+                    "id": 1,
+                    "shops": {"Makeup": {"status": "match", "price": 120, "url": "https://makeup.example/a"}},
+                    "diff_min_pct": 20,
+                    "position": "дорожче за ринок",
+                    "from_report": True,
+                },
+                {
+                    "id": 2,
+                    "shops": {"Makeup": {"status": "match", "price": 70, "url": "https://makeup.example/b"}},
+                    "diff_min_pct": -12,
+                    "position": "дешевше за всіх",
+                    "from_report": True,
+                },
+            ]
+        },
+    )
+    by_id = {item["id"]: item for item in merged}
+    assert by_id[1]["supplier_out"] is True
+    assert by_id[1]["stock_qty"] == 0
+    assert by_id[1]["shops"]["Makeup"]["price"] == 120
+    assert by_id[2]["supplier_out"] is False
+    stats = ps.compute_price_stats(merged)
+    assert stats["dearer_count"] == 0
+    assert stats["cheaper_count"] == 1
+    assert stats["avg_diff_min_pct"] == -12
+    slim = ps.slim_row(by_id[1])
+    assert slim["supplier_out"] is True
+    assert slim["stock_status"] == "Немає в наявності"
 
 
 def test_health_marks_catalog_without_a_product_deadline(monkeypatch):

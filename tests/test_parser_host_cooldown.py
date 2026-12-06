@@ -498,6 +498,39 @@ def test_batch_repair_reasks_shops_skipped_without_a_request(monkeypatch):
     assert calls == ["Atache item 0", "Atache item 1", "Atache item 2"]
 
 
+def test_batch_repair_reasks_deadline_cuts_even_when_a_price_exists(monkeypatch):
+    import catalog_report as cr
+
+    calls = []
+
+    def search_all(query, **kwargs):
+        calls.append(kwargs.get("site_names"))
+        return {
+            "results": [],
+            "misses": [{"site": "Beautis", "status": "not_found", "reason": "товар не знайдено в пошуку"}],
+        }
+
+    monkeypatch.setattr(cr, "search_all", search_all)
+    monkeypatch.setattr(cr, "release_host_pressure", lambda: None)
+    row = {
+        "id": 30,
+        "query": "Davroe Scalp Remedy",
+        "name": "Davroe Scalp Remedy",
+        "brand": "Davroe",
+        "our_price": 900,
+        "found": 1,
+        "shops": {
+            "Makeup": {"status": "match", "price": 850, "url": "https://makeup.example/p"},
+            "Beautis": {"status": "unavailable", "reason": "не відповів за 230 с"},
+            "Slow": {"status": "unavailable", "reason": "магазин відповідає занадто повільно — пропущено в цьому прогоні"},
+        },
+    }
+    cr._repair_batch([row], {})
+    assert calls == [("Beautis",)]
+    assert row["shops"]["Makeup"]["price"] == 850
+    assert row["shops"]["Beautis"]["status"] == "not_found"
+
+
 def test_catalog_tail_still_reaches_every_shop(monkeypatch):
     _reset()
     calls = _install_network(monkeypatch, fail_budget={

@@ -145,7 +145,7 @@ def test_impute_spurious_zero_snapshot_between_nonempty_days():
     assert by[d2]["frozen"] == 1_000_000.0
 
 
-def test_empty_snapshots_keep_current_catalog_only_on_last_day():
+def test_empty_snapshots_paint_current_catalog_on_the_whole_curve():
     d1 = date(2026, 11, 19)
     d2 = date(2026, 11, 20)
     rows = [
@@ -153,8 +153,9 @@ def test_empty_snapshots_keep_current_catalog_only_on_last_day():
         {"date": d2, "sales": 12, "revenue": 40_000.0, "stock": 0, "frozen": 0.0},
     ]
     out = apply_live_inventory_levels(rows, stock=6017, frozen=4_200_000.0)
-    assert out[0]["stock"] == 0
-    assert out[0]["frozen"] == 0.0
+    assert out[0]["sales"] == 5
+    assert out[0]["stock"] == 6017
+    assert out[0]["frozen"] == 4_200_000.0
     assert out[1]["sales"] == 12
     assert out[1]["stock"] == 6017
     assert out[1]["frozen"] == 4_200_000.0
@@ -170,7 +171,7 @@ def test_live_frozen_scales_when_stock_history_exists():
     assert out[0]["frozen"] == 2_000_000.0
 
 
-def test_leading_gap_does_not_paint_flat_stock_before_first_snapshot():
+def test_leading_gap_keeps_first_snapshot_level_instead_of_a_hole():
     early = date(2026, 5, 22)
     before = date(2026, 5, 23)
     first = date(2026, 6, 2)
@@ -183,8 +184,8 @@ def test_leading_gap_does_not_paint_flat_stock_before_first_snapshot():
     )
     out = _finalize_warehouse_history_series(rows)
     by = {r["date"]: r for r in out}
-    assert by[early]["stock"] is None
-    assert by[early]["frozen"] is None
+    assert by[early]["stock"] == 12000
+    assert by[early]["frozen"] == 4_200_000.0
     assert by[early]["sales"] == 40
     assert by[before]["revenue"] == 250_000.0
     assert by[first]["stock"] == 12000
