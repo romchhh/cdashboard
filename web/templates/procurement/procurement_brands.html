@@ -18,8 +18,8 @@
     {% set variations_total = warehouse_analytics.total_sku|default(0) %}
     <div class="brands-kpi-grid"> <div class="brands-kpi-card brands-kpi-brands"> <div class="brands-kpi-value">{{ brands_count }}</div> <div class="brands-kpi-label">Брендів</div> </div> <div class="brands-kpi-card brands-kpi-on-site" title="Унікальні товари в каталозі на сайті (один товар = одна позиція, варіації не окремо)"> <div class="brands-kpi-value">{{ "{:,}".format(products_on_site).replace(',', ' ') }}</div> <div class="brands-kpi-label">На сайті</div> <div class="brands-kpi-hint">товарів у каталозі</div> </div> <div class="brands-kpi-card brands-kpi-variations" title="Варіації: товар без опцій = 1; кожна опція (розмір, колір…) рахується окремо"> <div class="brands-kpi-value">{{ "{:,}".format(variations_total).replace(',', ' ') }}</div> <div class="brands-kpi-label">Варіацій товарів</div> <div class="brands-kpi-hint">SKU в каталозі</div> </div> <div class="brands-kpi-card brands-kpi-in-stock" title="Товари, у яких є хоча б 1 шт на складі (повністю без залишку не рахуються)"> <div class="brands-kpi-value">{{ "{:,}".format(products_in_stock).replace(',', ' ') }}</div> <div class="brands-kpi-label">В наявності</div> <div class="brands-kpi-hint">унікальних товарів</div> </div> <div class="brands-kpi-card brands-kpi-pieces" title="Сума залишків у штуках по всьому складу: товар А (5 шт) + товар Б (10 шт) + …"> <div class="brands-kpi-value">{{ "{:,}".format(stock_pieces_total).replace(',', ' ') }}</div> <div class="brands-kpi-label">Усього шт</div> <div class="brands-kpi-hint">на складі (сума кількостей)</div> </div> <div class="brands-kpi-card brands-kpi-frozen" title="Вартість залишків за закупівельною ціною (залишок × закупівельна)"> <div class="brands-kpi-value">{{ "{:,.0f}".format(total_frozen).replace(',', ' ') }} ₴</div> <div class="brands-kpi-label">Заморожено</div> <div class="brands-kpi-hint">залишок × закупівельна</div> </div> </div> {% include 'procurement/_procurement_sku_catalog.html' %}
 
-    <!-- Графік динаміки складу та продажів --> <div class="brands-chart-card"> <div class="brands-chart-head"> <div> <h3 class="brands-chart-title">Динаміка складу та продажів</h3> <p class="brands-chart-hint"> <strong>Залишок (шт)</strong> — кількість на складі (зелена, вісь зліва від 0). <strong>Заморожено (₴)</strong> — сума по SKU «шт × закупівельна цього SKU» (рожева, своя вісь справа): це не копія залишку, криві розходяться, коли змінюється мікс дорогих/дешевих товарів.
-                    <strong>Продажі</strong> і <strong>виручка</strong> — CRM по <code>order_date</code>. До першого зрізу — перший відомий рівень; без зрізів — поточні картки зверху. <strong>Тиждень</strong> / <strong>День</strong> — гранулярність.
+    <!-- Графік динаміки складу та продажів --> <div class="brands-chart-card"> <div class="brands-chart-head"> <div> <h3 class="brands-chart-title">Динаміка складу та продажів</h3> <p class="brands-chart-hint"> <strong>Залишок (шт)</strong> і <strong>заморожено (₴)</strong> — зрізи складу; вісь підігнана під мін–макс періоду, щоб було видно зміну «було → є», а не рівну лінію від нуля. Заморожено = сума по SKU (шт × закупівельна). До першого зрізу ліній складу немає (лише продажі CRM).
+                    <strong>Продажі</strong> / <strong>виручка</strong> — CRM. <strong>Тиждень</strong> / <strong>День</strong> — гранулярність.
                 </p> </div> <div class="brands-chart-periods"> {% for d in history_days_allowed %}
                 <a href="/procurement/brands?history_days={{ d }}&history_granularity={{ history_granularity_selected }}"
                    class="brands-horizon-btn {% if history_days_selected == d %}active{% endif %}">{{ d }}д</a> {% endfor %}
@@ -682,6 +682,25 @@ document.addEventListener('DOMContentLoaded', function() {
         });
     }
 
+    function inventoryAxisBounds(values) {
+        var nums = [];
+        values.forEach(function (v) {
+            if (v == null || v === '') return;
+            var n = Number(v);
+            if (!Number.isNaN(n)) nums.push(n);
+        });
+        if (!nums.length) return {};
+        var lo = Math.min.apply(null, nums);
+        var hi = Math.max.apply(null, nums);
+        if (lo === hi) {
+            var pad = Math.max(Math.abs(lo) * 0.05, 1);
+            return { min: Math.max(0, lo - pad), max: hi + pad };
+        }
+        var span = hi - lo;
+        var margin = Math.max(span * 0.2, span * 0.05 + 1);
+        return { min: Math.max(0, lo - margin), max: hi + margin };
+    }
+
     function attachWarehouseSeriesToggles(chart, slot) {
         if (!slot) return;
         slot.innerHTML = '';
@@ -723,6 +742,11 @@ document.addEventListener('DOMContentLoaded', function() {
         });
     }
 
+    var stockSeries = warehouseSeries(rows.map(function (d) { return d.stock; }));
+    var frozenSeries = warehouseSeries(rows.map(function (d) { return d.frozen; }));
+    var stockBounds = inventoryAxisBounds(stockSeries);
+    var frozenBounds = inventoryAxisBounds(frozenSeries);
+
     var warehouseChart = new Chart(canvas, {
         type: 'line',
         data: {
@@ -730,30 +754,31 @@ document.addEventListener('DOMContentLoaded', function() {
             datasets: [
                 {
                     label: 'Залишок (шт)',
-                    data: warehouseSeries(rows.map(function (d) { return d.stock; })),
+                    data: stockSeries,
                     borderColor: '#059669',
-                    backgroundColor: 'rgba(5, 150, 105, 0.22)',
+                    backgroundColor: 'rgba(5, 150, 105, 0.18)',
                     yAxisID: 'yStock',
-                    tension: 0.3,
+                    tension: 0.25,
                     fill: true,
                     borderWidth: 3,
-                    pointRadius: 0,
-                    pointHoverRadius: 4,
+                    pointRadius: 2,
+                    pointHoverRadius: 5,
                     pointHitRadius: 10,
                     spanGaps: true,
                     order: 0,
                 },
                 {
                     label: 'Заморожено (₴)',
-                    data: warehouseSeries(rows.map(function (d) { return d.frozen; })),
+                    data: frozenSeries,
                     borderColor: '#ec4899',
                     backgroundColor: 'rgba(236, 72, 153, 0.05)',
                     yAxisID: 'yFrozen',
-                    tension: 0.35,
+                    tension: 0.25,
                     fill: false,
-                    borderWidth: 2,
+                    borderWidth: 2.5,
                     borderDash: [6, 4],
-                    pointRadius: 0,
+                    pointRadius: 2,
+                    pointHoverRadius: 5,
                     pointHitRadius: 8,
                     spanGaps: true,
                     order: 1,
@@ -817,15 +842,16 @@ document.addEventListener('DOMContentLoaded', function() {
                     type: 'linear',
                     axis: 'y',
                     position: 'left',
-                    beginAtZero: true,
-                    suggestedMin: 0,
+                    beginAtZero: false,
+                    min: stockBounds.min,
+                    max: stockBounds.max,
                     title: { display: true, text: 'Залишок, шт', font: { size: 12, weight: '600' }, color: '#059669' },
                     ticks: {
                         font: { size: 11 },
                         color: '#059669',
                         callback: function (v) {
                             if (v >= 1000000) return (v / 1000000).toFixed(1) + 'M';
-                            if (v >= 1000) return (v / 1000).toFixed(0) + 'k';
+                            if (v >= 1000) return (v / 1000).toFixed(1) + 'k';
                             return v;
                         },
                     },
@@ -836,14 +862,15 @@ document.addEventListener('DOMContentLoaded', function() {
                     axis: 'y',
                     position: 'right',
                     beginAtZero: false,
-                    grace: '10%',
+                    min: frozenBounds.min,
+                    max: frozenBounds.max,
                     grid: { drawOnChartArea: false },
                     title: { display: true, text: 'Заморожено, ₴', font: { size: 11 }, color: '#ec4899' },
                     ticks: {
                         font: { size: 11 },
                         color: '#db2777',
                         callback: function (v) {
-                            if (v >= 1000000) return (v / 1000000).toFixed(1) + 'M';
+                            if (v >= 1000000) return (v / 1000000).toFixed(2) + 'M';
                             if (v >= 1000) return (v / 1000).toFixed(0) + 'k';
                             return v;
                         },

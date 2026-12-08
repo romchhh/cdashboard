@@ -176,7 +176,7 @@ def test_live_frozen_does_not_copy_stock_curve():
     assert out[1]["frozen"] == 4_000_000.0
 
 
-def test_leading_gap_keeps_first_snapshot_level_instead_of_a_hole():
+def test_leading_gap_does_not_paint_a_flat_stock_shelf():
     early = date(2026, 5, 22)
     before = date(2026, 5, 23)
     first = date(2026, 6, 2)
@@ -189,8 +189,8 @@ def test_leading_gap_keeps_first_snapshot_level_instead_of_a_hole():
     )
     out = _finalize_warehouse_history_series(rows)
     by = {r["date"]: r for r in out}
-    assert by[early]["stock"] == 12000
-    assert by[early]["frozen"] == 4_200_000.0
+    assert by[early]["stock"] is None
+    assert by[early]["frozen"] is None
     assert by[early]["sales"] == 40
     assert by[before]["revenue"] == 250_000.0
     assert by[first]["stock"] == 12000

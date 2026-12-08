@@ -235,30 +235,44 @@ new Chart(document.getElementById('salesChart'), {
     }
 });
 
-// Графік залишків і заморожених коштів (залишок — головна крива на всю висоту)
+function _invBounds(values) {
+    var nums = values.filter(function (v) { return v != null && !Number.isNaN(Number(v)); }).map(Number);
+    if (!nums.length) return {};
+    var lo = Math.min.apply(null, nums), hi = Math.max.apply(null, nums);
+    if (lo === hi) { var p = Math.max(Math.abs(lo) * 0.05, 1); return { min: Math.max(0, lo - p), max: hi + p }; }
+    var m = (hi - lo) * 0.2;
+    return { min: Math.max(0, lo - m), max: hi + m };
+}
+var _stockVals = historyData.map(function (d) { return d.stock == null ? null : Number(d.stock); });
+var _frozenVals = historyData.map(function (d) { return d.frozen == null ? null : Number(d.frozen); });
+var _sb = _invBounds(_stockVals), _fb = _invBounds(_frozenVals);
+// Графік залишків: вісь під мін–макс, щоб було видно динаміку «було → є»
 new Chart(document.getElementById('stockChart'), {
     type: 'line',
     data: {
         labels: historyData.map(d => d.date),
         datasets: [{
             label: 'Залишок (шт)',
-            data: historyData.map(d => d.stock == null ? null : Number(d.stock)),
+            data: _stockVals,
             borderColor: '#10b981',
-            backgroundColor: 'rgba(16, 185, 129, 0.22)',
+            backgroundColor: 'rgba(16, 185, 129, 0.18)',
             yAxisID: 'yStock',
-            tension: 0.35,
+            tension: 0.25,
             fill: true,
             borderWidth: 3,
+            pointRadius: 2,
             spanGaps: true
         }, {
             label: 'Заморожено (₴)',
-            data: historyData.map(d => d.frozen == null ? null : Number(d.frozen)),
+            data: _frozenVals,
             borderColor: '#ec4899',
             backgroundColor: 'rgba(236, 72, 153, 0.06)',
             yAxisID: 'yFrozen',
-            tension: 0.35,
+            tension: 0.25,
             fill: false,
             borderWidth: 2,
+            borderDash: [6, 4],
+            pointRadius: 2,
             spanGaps: true
         }]
     },
@@ -267,8 +281,8 @@ new Chart(document.getElementById('stockChart'), {
         maintainAspectRatio: false,
         plugins: { legend: { display: true } },
         scales: {
-            yStock: { type: 'linear', position: 'left', beginAtZero: true, title: { display: true, text: 'Залишок, шт' } },
-            yFrozen: { type: 'linear', position: 'right', beginAtZero: true, grid: { drawOnChartArea: false }, title: { display: true, text: 'Заморожено, ₴' } }
+            yStock: { type: 'linear', position: 'left', beginAtZero: false, min: _sb.min, max: _sb.max, title: { display: true, text: 'Залишок, шт' } },
+            yFrozen: { type: 'linear', position: 'right', beginAtZero: false, min: _fb.min, max: _fb.max, grid: { drawOnChartArea: false }, title: { display: true, text: 'Заморожено, ₴' } }
         }
     }
 });
