@@ -21,11 +21,10 @@ from bot.database.products_models import (
 logger = logging.getLogger(__name__)
 
 
-def _frozen_value_expr():
-    return (
-        func.coalesce(ProductSalesHistory.stock_qty, 0)
-        * func.coalesce(ProductSalesHistory.purchase_price, 0)
-    )
+def _frozen_value_expr(*price_fallbacks):
+    """Заморожено = залишок × закупівельна. Ціна зі зрізу, інакше з картки товару/опції."""
+    price = func.coalesce(ProductSalesHistory.purchase_price, *price_fallbacks, 0)
+    return func.coalesce(ProductSalesHistory.stock_qty, 0) * price
 
 
 async def _aggregate_history_rows(
@@ -40,15 +39,13 @@ async def _aggregate_history_rows(
     Товари без варіацій — product-level (product_option_id IS NULL), якщо того дня
     немає зрізу опцій. Варіації — завжди option-level, навіть якщо has_options у
     картці товару збитий: інакше лінія залишку падає в нуль, хоча склад є.
+
+    Заморожено рахується по SKU (шт × ціна цього SKU), а не як «весь залишок ×
+    одна середня»: інакше крива грошей лише копіює криву штук.
     """
-    frozen_expr = _frozen_value_expr()
     option_same_day = aliased(ProductSalesHistory)
-    metrics = (
-        func.coalesce(func.sum(ProductSalesHistory.sales_qty), 0).label("sales"),
-        func.coalesce(func.sum(ProductSalesHistory.stock_qty), 0).label("stock"),
-        func.coalesce(func.sum(ProductSalesHistory.revenue), 0).label("revenue"),
-        func.coalesce(func.sum(frozen_expr), 0).label("frozen"),
-    )
+    frozen_no_opt = _frozen_value_expr(Product.purchase_price)
+    frozen_opt = _frozen_value_expr(ProductOption.purchase_price, Product.purchase_price)
 
     no_opt_filters = [
         ProductSalesHistory.date >= cutoff,
@@ -67,7 +64,13 @@ async def _aggregate_history_rows(
         no_opt_filters.append(Product.brand_id == brand_id)
 
     no_opt_query = (
-        select(ProductSalesHistory.date, *metrics)
+        select(
+            ProductSalesHistory.date,
+            func.coalesce(func.sum(ProductSalesHistory.sales_qty), 0).label("sales"),
+            func.coalesce(func.sum(ProductSalesHistory.stock_qty), 0).label("stock"),
+            func.coalesce(func.sum(ProductSalesHistory.revenue), 0).label("revenue"),
+            func.coalesce(func.sum(frozen_no_opt), 0).label("frozen"),
+        )
         .select_from(ProductSalesHistory)
         .join(Product, Product.id == ProductSalesHistory.product_id)
         .where(and_(*no_opt_filters))
@@ -82,7 +85,13 @@ async def _aggregate_history_rows(
         opt_filters.append(Product.brand_id == brand_id)
 
     opt_query = (
-        select(ProductSalesHistory.date, *metrics)
+        select(
+            ProductSalesHistory.date,
+            func.coalesce(func.sum(ProductSalesHistory.sales_qty), 0).label("sales"),
+            func.coalesce(func.sum(ProductSalesHistory.stock_qty), 0).label("stock"),
+            func.coalesce(func.sum(ProductSalesHistory.revenue), 0).label("revenue"),
+            func.coalesce(func.sum(frozen_opt), 0).label("frozen"),
+        )
         .select_from(ProductSalesHistory)
         .join(ProductOption, ProductOption.id == ProductSalesHistory.product_option_id)
         .join(Product, Product.id == ProductOption.product_id)
@@ -356,10 +365,11 @@ def apply_live_inventory_levels(
     stock: int,
     frozen: float,
 ) -> list[dict]:
-    """Якщо в історії немає залишку чи заморожених коштів — показати поточний рівень на всій кривій.
+    """Якщо в історії немає зрізу — показати поточний рівень з карток.
 
-    Одна точка лише в останній день з pointRadius 0 на графіку невидима.
-    Продажі й виручка не чіпаємо. Вже наявний зріз не перезаписуємо.
+    Не розмазувати «live_frozen × stock/live_stock» на всі дні: це малює
+    заморожено як точну копію кривої залишку. Вже порахований frozen зі зрізу
+    (шт × ціна SKU) не чіпаємо.
     """
     if not rows:
         return rows
@@ -368,32 +378,17 @@ def apply_live_inventory_levels(
     has_stock = any(row.get("stock") is not None and int(row.get("stock") or 0) > 0 for row in rows)
     has_frozen = any(row.get("frozen") is not None and float(row.get("frozen") or 0) > 0 for row in rows)
 
-    if has_stock and not has_frozen and live_frozen > 0 and live_stock > 0:
-        out = []
-        for row in rows:
-            item = dict(row)
-            row_stock = item.get("stock")
-            if row_stock is not None:
-                item["frozen"] = round(live_frozen * int(row_stock) / live_stock, 2)
-            out.append(item)
-        return out
-
     if has_stock and has_frozen:
         return rows
 
-    out: list[dict] = []
-    for row in rows:
-        item = dict(row)
-        row_stock_missing = item.get("stock") is None or int(item.get("stock") or 0) <= 0
-        if not has_stock and live_stock > 0 and row_stock_missing:
-            item["stock"] = live_stock
-        if not has_frozen and live_frozen > 0:
-            row_stock = int(item.get("stock") or 0)
-            if has_stock and live_stock > 0 and row_stock > 0:
-                item["frozen"] = round(live_frozen * row_stock / live_stock, 2)
-            else:
-                item["frozen"] = round(live_frozen, 2)
-        out.append(item)
+    out = [dict(row) for row in rows]
+    last = out[-1]
+    if not has_stock and live_stock > 0:
+        if last.get("stock") is None or int(last.get("stock") or 0) <= 0:
+            last["stock"] = live_stock
+    if not has_frozen and live_frozen > 0:
+        if last.get("frozen") is None or float(last.get("frozen") or 0) <= 0:
+            last["frozen"] = round(live_frozen, 2)
     return out
 
 

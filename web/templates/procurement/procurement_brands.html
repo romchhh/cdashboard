@@ -18,9 +18,8 @@
     {% set variations_total = warehouse_analytics.total_sku|default(0) %}
     <div class="brands-kpi-grid"> <div class="brands-kpi-card brands-kpi-brands"> <div class="brands-kpi-value">{{ brands_count }}</div> <div class="brands-kpi-label">Брендів</div> </div> <div class="brands-kpi-card brands-kpi-on-site" title="Унікальні товари в каталозі на сайті (один товар = одна позиція, варіації не окремо)"> <div class="brands-kpi-value">{{ "{:,}".format(products_on_site).replace(',', ' ') }}</div> <div class="brands-kpi-label">На сайті</div> <div class="brands-kpi-hint">товарів у каталозі</div> </div> <div class="brands-kpi-card brands-kpi-variations" title="Варіації: товар без опцій = 1; кожна опція (розмір, колір…) рахується окремо"> <div class="brands-kpi-value">{{ "{:,}".format(variations_total).replace(',', ' ') }}</div> <div class="brands-kpi-label">Варіацій товарів</div> <div class="brands-kpi-hint">SKU в каталозі</div> </div> <div class="brands-kpi-card brands-kpi-in-stock" title="Товари, у яких є хоча б 1 шт на складі (повністю без залишку не рахуються)"> <div class="brands-kpi-value">{{ "{:,}".format(products_in_stock).replace(',', ' ') }}</div> <div class="brands-kpi-label">В наявності</div> <div class="brands-kpi-hint">унікальних товарів</div> </div> <div class="brands-kpi-card brands-kpi-pieces" title="Сума залишків у штуках по всьому складу: товар А (5 шт) + товар Б (10 шт) + …"> <div class="brands-kpi-value">{{ "{:,}".format(stock_pieces_total).replace(',', ' ') }}</div> <div class="brands-kpi-label">Усього шт</div> <div class="brands-kpi-hint">на складі (сума кількостей)</div> </div> <div class="brands-kpi-card brands-kpi-frozen" title="Вартість залишків за закупівельною ціною (залишок × закупівельна)"> <div class="brands-kpi-value">{{ "{:,.0f}".format(total_frozen).replace(',', ' ') }} ₴</div> <div class="brands-kpi-label">Заморожено</div> <div class="brands-kpi-hint">залишок × закупівельна</div> </div> </div> {% include 'procurement/_procurement_sku_catalog.html' %}
 
-    <!-- Графік динаміки складу та продажів --> <div class="brands-chart-card"> <div class="brands-chart-head"> <div> <h3 class="brands-chart-title">Динаміка складу та продажів</h3> <p class="brands-chart-hint"> <strong>Зелена крива — залишок (шт)</strong>: скільки товару було на складі в кожен день і скільки є зараз (зріз після sync фіда). Вісь зліва від нуля, щоб видно зміну рівня.
-                    <strong>Заморожено (₴)</strong> — той самий залишок × закупівельна. <strong>Продажі</strong> і <strong>виручка</strong> — успішні замовлення CRM по <code>order_date</code>.
-                    До першого зрізу лінія тримає перший відомий рівень; якщо зрізів ще немає — поточний рівень з карток зверху. <strong>Тиждень</strong> — сума пн–нд; <strong>День</strong> — по календарних днях.
+    <!-- Графік динаміки складу та продажів --> <div class="brands-chart-card"> <div class="brands-chart-head"> <div> <h3 class="brands-chart-title">Динаміка складу та продажів</h3> <p class="brands-chart-hint"> <strong>Залишок (шт)</strong> — кількість на складі (зелена, вісь зліва від 0). <strong>Заморожено (₴)</strong> — сума по SKU «шт × закупівельна цього SKU» (рожева, своя вісь справа): це не копія залишку, криві розходяться, коли змінюється мікс дорогих/дешевих товарів.
+                    <strong>Продажі</strong> і <strong>виручка</strong> — CRM по <code>order_date</code>. До першого зрізу — перший відомий рівень; без зрізів — поточні картки зверху. <strong>Тиждень</strong> / <strong>День</strong> — гранулярність.
                 </p> </div> <div class="brands-chart-periods"> {% for d in history_days_allowed %}
                 <a href="/procurement/brands?history_days={{ d }}&history_granularity={{ history_granularity_selected }}"
                    class="brands-horizon-btn {% if history_days_selected == d %}active{% endif %}">{{ d }}д</a> {% endfor %}
@@ -662,9 +661,8 @@ document.addEventListener('DOMContentLoaded', function() {
     }
 
     function syncWarehouseAxes(chart) {
-        // Ліва вісь — лише залишок на всю висоту. Права — продажі / ₴ без stack,
-        // інакше Chart.js ріже полотно на смуги і крива кількості виглядає «не та».
-        var scaleIds = ['yStock', 'ySales', 'yMoney'];
+        // Без stack: ліва — залишок (шт), права — заморожено / продажі / виручка своїми шкалами.
+        var scaleIds = ['yStock', 'yFrozen', 'ySales', 'yMoney'];
         scaleIds.forEach(function (scaleId) {
             var anyOn = chart.data.datasets.some(function (ds, i) {
                 return ds.yAxisID === scaleId && warehouseDatasetVisible(chart, i);
@@ -749,11 +747,12 @@ document.addEventListener('DOMContentLoaded', function() {
                     label: 'Заморожено (₴)',
                     data: warehouseSeries(rows.map(function (d) { return d.frozen; })),
                     borderColor: '#ec4899',
-                    backgroundColor: 'rgba(236, 72, 153, 0.08)',
-                    yAxisID: 'yMoney',
+                    backgroundColor: 'rgba(236, 72, 153, 0.05)',
+                    yAxisID: 'yFrozen',
                     tension: 0.35,
                     fill: false,
                     borderWidth: 2,
+                    borderDash: [6, 4],
                     pointRadius: 0,
                     pointHitRadius: 8,
                     spanGaps: true,
@@ -782,7 +781,7 @@ document.addEventListener('DOMContentLoaded', function() {
                     tension: 0.35,
                     fill: false,
                     borderWidth: 2,
-                    borderDash: [5, 4],
+                    borderDash: [2, 3],
                     pointRadius: 0,
                     pointHitRadius: 8,
                     spanGaps: false,
@@ -801,7 +800,7 @@ document.addEventListener('DOMContentLoaded', function() {
                         label: function (ctx) {
                             var v = ctx.parsed.y;
                             if (v == null || Number.isNaN(v)) return null;
-                            if (ctx.dataset.yAxisID === 'yMoney') {
+                            if (ctx.dataset.yAxisID === 'yMoney' || ctx.dataset.yAxisID === 'yFrozen') {
                                 return ctx.dataset.label + ': ' + Math.round(v).toLocaleString('uk-UA') + ' ₴';
                             }
                             return ctx.dataset.label + ': ' + Math.round(v).toLocaleString('uk-UA') + ' шт';
@@ -832,13 +831,31 @@ document.addEventListener('DOMContentLoaded', function() {
                     },
                     grid: { color: 'rgba(5, 150, 105, 0.08)' },
                 },
+                yFrozen: {
+                    type: 'linear',
+                    axis: 'y',
+                    position: 'right',
+                    beginAtZero: false,
+                    grace: '10%',
+                    grid: { drawOnChartArea: false },
+                    title: { display: true, text: 'Заморожено, ₴', font: { size: 11 }, color: '#ec4899' },
+                    ticks: {
+                        font: { size: 11 },
+                        color: '#db2777',
+                        callback: function (v) {
+                            if (v >= 1000000) return (v / 1000000).toFixed(1) + 'M';
+                            if (v >= 1000) return (v / 1000).toFixed(0) + 'k';
+                            return v;
+                        },
+                    },
+                },
                 ySales: {
                     type: 'linear',
                     axis: 'y',
                     position: 'right',
+                    display: false,
                     beginAtZero: true,
                     grid: { drawOnChartArea: false },
-                    title: { display: true, text: 'Продажі, шт', font: { size: 11 }, color: '#3b82f6' },
                     ticks: {
                         font: { size: 11 },
                         color: '#3b82f6',
@@ -852,12 +869,12 @@ document.addEventListener('DOMContentLoaded', function() {
                     type: 'linear',
                     axis: 'y',
                     position: 'right',
+                    display: false,
                     beginAtZero: true,
                     grid: { drawOnChartArea: false },
-                    title: { display: true, text: '₴ (заморожено / виручка)', font: { size: 11 }, color: '#be185d' },
                     ticks: {
                         font: { size: 11 },
-                        color: '#9d174d',
+                        color: '#d97706',
                         callback: function (v) {
                             if (v >= 1000000) return (v / 1000000).toFixed(1) + 'M';
                             if (v >= 1000) return (v / 1000).toFixed(0) + 'k';

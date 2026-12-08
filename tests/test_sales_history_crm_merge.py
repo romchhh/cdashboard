@@ -145,7 +145,7 @@ def test_impute_spurious_zero_snapshot_between_nonempty_days():
     assert by[d2]["frozen"] == 1_000_000.0
 
 
-def test_empty_snapshots_paint_current_catalog_on_the_whole_curve():
+def test_empty_snapshots_paint_current_catalog_on_last_day_only():
     d1 = date(2026, 11, 19)
     d2 = date(2026, 11, 20)
     rows = [
@@ -154,21 +154,26 @@ def test_empty_snapshots_paint_current_catalog_on_the_whole_curve():
     ]
     out = apply_live_inventory_levels(rows, stock=6017, frozen=4_200_000.0)
     assert out[0]["sales"] == 5
-    assert out[0]["stock"] == 6017
-    assert out[0]["frozen"] == 4_200_000.0
+    assert out[0]["stock"] == 0
+    assert out[0]["frozen"] == 0.0
     assert out[1]["sales"] == 12
     assert out[1]["stock"] == 6017
     assert out[1]["frozen"] == 4_200_000.0
 
 
-def test_live_frozen_scales_when_stock_history_exists():
-    day = date(2026, 11, 20)
+def test_live_frozen_does_not_copy_stock_curve():
+    """Раніше live_frozen × stock/live_stock малювало заморожено як копію залишку."""
+    d1 = date(2026, 11, 19)
+    d2 = date(2026, 11, 20)
     rows = [
-        {"date": day, "sales": 1, "revenue": 10.0, "stock": 3000, "frozen": 0.0},
+        {"date": d1, "sales": 1, "revenue": 10.0, "stock": 3000, "frozen": 0.0},
+        {"date": d2, "sales": 2, "revenue": 20.0, "stock": 6000, "frozen": 0.0},
     ]
     out = apply_live_inventory_levels(rows, stock=6000, frozen=4_000_000.0)
     assert out[0]["stock"] == 3000
-    assert out[0]["frozen"] == 2_000_000.0
+    assert out[0]["frozen"] == 0.0
+    assert out[1]["stock"] == 6000
+    assert out[1]["frozen"] == 4_000_000.0
 
 
 def test_leading_gap_keeps_first_snapshot_level_instead_of_a_hole():
