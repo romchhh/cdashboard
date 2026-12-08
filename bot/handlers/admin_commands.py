@@ -251,6 +251,49 @@ async def cb_notify_placeholder(callback: CallbackQuery):
     await callback.answer("Функція в розробці", show_alert=True)
 
 
+@router.message(Command("stock_from_backups"))
+async def cmd_stock_from_backups(message: Message):
+    """Імпорт історії залишків із zip-бекапів products.db у графік складу."""
+    status_msg = await message.answer(
+        "📦 <b>Історія залишків з бекапів</b>\n\n"
+        "⏳ Читаю архіви <code>products.db</code> і пишу зрізи в історію…",
+        parse_mode="HTML",
+    )
+    try:
+        from bot.services.stock_history_from_backups import import_stock_history_from_backups
+
+        result = await import_stock_history_from_backups()
+        lines = [
+            "✅ <b>Імпорт залишків з бекапів</b>" if result.dates_imported else "⚠️ <b>Імпорт залишків</b>",
+            "",
+            f"Архівів/знімків переглянуто: <b>{result.archives_scanned}</b>",
+            f"Днів записано: <b>{len(result.dates_imported)}</b>",
+            f"Рядків SKU оновлено: <b>{result.rows_upserted}</b>",
+        ]
+        if result.rows_skipped_unmatched:
+            lines.append(
+                f"Пропущено (немає в поточному каталозі): <b>{result.rows_skipped_unmatched}</b>"
+            )
+        if result.dates_imported:
+            preview = ", ".join(result.dates_imported[:12])
+            if len(result.dates_imported) > 12:
+                preview += f" … (+{len(result.dates_imported) - 12})"
+            lines.append(f"Дати: <code>{preview}</code>")
+        if result.errors:
+            lines.append("")
+            lines.append("<b>Помилки:</b>")
+            lines.extend(f"• {err}" for err in result.errors[:15])
+        lines.append("")
+        lines.append(
+            "Відкрийте <b>Товари → Бренди → Динаміка складу</b> — криві залишку "
+            "і заморожених візьмуть ці зрізи."
+        )
+        lines.append(f"\n<i>{datetime.now().strftime('%d.%m.%Y %H:%M')}</i>")
+        await status_msg.edit_text("\n".join(lines), parse_mode="HTML")
+    except Exception as e:
+        await status_msg.edit_text(f"❌ <b>Помилка імпорту</b>\n\n{str(e)}", parse_mode="HTML")
+
+
 @router.message(Command("backup_db"))
 async def cmd_backup_db(message: Message):
     """Ручна резервна копія БД (локально + усім адмінам у Telegram)."""
