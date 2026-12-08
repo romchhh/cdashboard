@@ -235,7 +235,7 @@ new Chart(document.getElementById('salesChart'), {
     }
 });
 
-// Графік залишків і заморожених коштів
+// Графік залишків і заморожених коштів (залишок — головна крива на всю висоту)
 new Chart(document.getElementById('stockChart'), {
     type: 'line',
     data: {
@@ -244,11 +244,11 @@ new Chart(document.getElementById('stockChart'), {
             label: 'Залишок (шт)',
             data: historyData.map(d => d.stock == null ? null : Number(d.stock)),
             borderColor: '#10b981',
-            backgroundColor: 'rgba(16, 185, 129, 0.1)',
+            backgroundColor: 'rgba(16, 185, 129, 0.22)',
             yAxisID: 'yStock',
-            tension: 0.4,
+            tension: 0.35,
             fill: true,
-            borderWidth: 2,
+            borderWidth: 3,
             spanGaps: true
         }, {
             label: 'Заморожено (₴)',
@@ -267,8 +267,8 @@ new Chart(document.getElementById('stockChart'), {
         maintainAspectRatio: false,
         plugins: { legend: { display: true } },
         scales: {
-            yStock: { type: 'linear', position: 'left', beginAtZero: false, grace: '12%', title: { display: true, text: 'Залишок, шт' } },
-            yFrozen: { type: 'linear', position: 'right', beginAtZero: false, grace: '12%', grid: { drawOnChartArea: false }, title: { display: true, text: 'Заморожено, ₴' } }
+            yStock: { type: 'linear', position: 'left', beginAtZero: true, title: { display: true, text: 'Залишок, шт' } },
+            yFrozen: { type: 'linear', position: 'right', beginAtZero: true, grid: { drawOnChartArea: false }, title: { display: true, text: 'Заморожено, ₴' } }
         }
     }
 });
