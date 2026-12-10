@@ -1722,8 +1722,8 @@ def ensure_brand_excel(brand: str) -> Path | None:
 
 # Одна хвиля бренду. job не віддає слот іншому бренду, поки SKU не зібрані:
 # хвиля → пауза для магазинів → наступна хвиля того самого бренду.
-BRAND_CHUNK_SIZE = 30
-BRAND_WAVE_PAUSE_SEC = 20.0
+BRAND_CHUNK_SIZE = 60
+BRAND_WAVE_PAUSE_SEC = 3.0
 BRAND_JOB_BUDGET_SEC = 100 * 60
 _DEAD_SHOP_STATUSES = frozenset({"unavailable", "error"})
 _UNANSWERED_REASON_BITS = ("завис", "пропущено", "не відповів", "повільно")
@@ -2819,6 +2819,17 @@ def _run_report_job(
     _ACTIVE_LANE = lane if lane in ("remote", "local") else "remote"
     _LIVE_ROWS.clear()
     _CHECKPOINT_LAST.clear()
+    try:
+        from cosmyparser.cosmy_parse import clear_brand_presence_cache
+
+        clear_brand_presence_cache()
+    except Exception:
+        try:
+            import cosmy_parse as _cp  # type: ignore
+
+            _cp.clear_brand_presence_cache()
+        except Exception:
+            logger.exception("Failed to clear brand presence cache at job start")
     settings = load_settings()
     try:
         _apply_runtime_settings(settings)
@@ -3293,7 +3304,7 @@ def _run_report_job(
                         "пауза і ще один прохід"
                     ),
                 )
-                time.sleep(max(BRAND_WAVE_PAUSE_SEC, 45.0))
+                time.sleep(max(BRAND_WAVE_PAUSE_SEC, 5.0))
             else:
                 stall_hits = 0
             last_wave_ids = wave_ids

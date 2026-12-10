@@ -3157,6 +3157,17 @@ def clear_presence_cache() -> None:
         _PRESENCE_INFLIGHT.clear()
 
 
+def cached_brand_presence(site_name: str, query: str) -> Optional[bool]:
+    """Швидкий peek: True/False якщо вже знаємо, None якщо ще не питали."""
+    brand = extract_brand(query)
+    if not brand:
+        return None
+    with _LISTING_GUARD:
+        if (site_name, brand) in _PRESENCE_CACHE:
+            return _PRESENCE_CACHE[(site_name, brand)]
+    return None
+
+
 def clear_scrape_runtime_caches() -> None:
     """HTTP + стан хостів/магазинів; каталог бренду (_LISTING_CACHE) лишається."""
     clear_http_cache()
@@ -5366,6 +5377,8 @@ PRIORITY_SITES = (
 # Worker виставляє низьке значення, щоб catalog×sites не вбивав VPS OOM.
 # Однаковий fan-out для локального прогону і ParserService (там ще раз ставиться MAX_SITE_WORKERS).
 SITE_SEARCH_WORKERS: Optional[int] = 8
+# Каталог: після стількох точних цін решту магазинів не чекаємо (пріоритетні вже перші в черзі).
+CATALOG_ENOUGH_MATCHES = 6
 
 
 RETRY_SEARCH_DEADLINE = 120.0
@@ -5398,15 +5411,19 @@ def search_all(
     # «не відповів за N с» лишається лише ручному повтору одного магазину.
     narrow = (not catalog) and bool(site_names) and len(tuple(site_names)) == 1
     limit = deadline if narrow and deadline and deadline > 0 else None
+    enough = int(CATALOG_ENOUGH_MATCHES) if catalog and not narrow else 0
 
     cancelled: BaseException | None = None
+    enough_hit = False
 
     def emit(item: dict) -> None:
-        nonlocal cancelled
+        nonlocal cancelled, enough_hit
         if cancelled is not None:
             return
         if item.get("status") == "ok":
             hits.append(item)
+            if enough and len(hits) >= enough:
+                enough_hit = True
         else:
             misses.append(item)
         if on_site is None:
@@ -5431,14 +5448,23 @@ def search_all(
                 "status": "unavailable",
                 "reason": HUNG_SITE_REASON,
             })
-        elif _site_is_tripped(site.name):
+            continue
+        if _site_is_tripped(site.name):
             emit({
                 "site": site.name,
                 "status": "unavailable",
                 "reason": "магазин відповідає занадто повільно — пропущено в цьому прогоні",
             })
-        else:
-            active.append(site)
+            continue
+        # Вже знаємо, що бренду немає — не займаємо слот пулу.
+        if cached_brand_presence(site.name, query) is False:
+            emit({
+                "site": site.name,
+                "status": "no_brand",
+                "reason": "бренду немає в асортименті магазину",
+            })
+            continue
+        active.append(site)
     active.sort(key=lambda site: PRIORITY_SITES.index(site.name) if site.name in PRIORITY_SITES else len(PRIORITY_SITES))
 
     cap = max_workers if max_workers is not None else SITE_SEARCH_WORKERS
@@ -5464,6 +5490,21 @@ def search_all(
             now = time.monotonic()
             if end is not None and now >= end:
                 break
+            if enough_hit:
+                # Добираємо лише те, що вже летить; нову чергу не чекаємо.
+                still_running = {fut for fut in pending if fut.running()}
+                for fut in list(pending - still_running):
+                    pending.discard(fut)
+                    site = futs[fut]
+                    fut.cancel()
+                    emit({
+                        "site": site.name,
+                        "status": "unavailable",
+                        "reason": "достатньо збігів",
+                    })
+                pending = still_running
+                if not pending:
+                    break
             slice_timeout = min(2.0, SITE_HARD_TIMEOUT)
             if end is not None:
                 slice_timeout = min(slice_timeout, max(0.0, end - now))
@@ -5520,6 +5561,8 @@ def search_all(
             site = futs[fut]
             if wedged:
                 reason = HUNG_SITE_REASON
+            elif enough_hit:
+                reason = "достатньо збігів"
             elif limit:
                 reason = f"не відповів за {limit:.0f} с"
             else:

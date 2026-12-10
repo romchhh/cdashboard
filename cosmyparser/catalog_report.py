@@ -29,7 +29,7 @@ from cosmy_parse import (
     SITES,
     HUNG_SITE_REASON,
     PRIORITY_SITES,
-    clear_brand_presence_cache,
+    clear_http_memory_cache,
     release_host_pressure,
     ensure_brand_in_query,
     extract_brand,
@@ -143,11 +143,11 @@ def _merge_partial_stored(
     return merged
 
 SKU_WORKERS = 4
-# Усередині чанка бренду: пачки по 20, між ними release_host_pressure.
-# Нічна ротація ріже бренд ще на BRAND_CHUNK_SIZE≈40 і чергує бренди —
-# довгий хвіст одного бренду більше не бʼє ті самі хости підряд.
-BATCH_SIZE = 20
-BATCH_PARALLEL = 2
+# Усередині чанка бренду: пачки SKU паралельно. Раніше BATCH_PARALLEL=2
+# робив ~2 хв/товар × 64 магазини → години на один бренд.
+BATCH_SIZE = 24
+BATCH_PARALLEL = 6
+BATCH_PAUSE_SEC = 1.5
 # Ціна конкурента поза цим діапазоном відносно нашої — майже завжди інший товар/фасовка.
 # 2× (типовий промах Krasota/набори) має бути odd_price, не «збіг».
 # Реальний розкид роздріб/салон; ×2+ майже завжди інша фасовка або битий збіг (Krasota «Пошук»).
@@ -744,9 +744,9 @@ def run_catalog(
             **extra,
         })
 
-    # Наявність бренду з’ясовується всередині пошуку і кешується.
-    # Окремий прохід по всіх магазинах перед товарами лише відкладав перші ціни в таблиці.
-    clear_brand_presence_cache()
+    # Presence (site×brand) лишається на процес: хвилі одного бренду не перепитують
+    # десятки no_brand. Повний скид — на старті job у parser_service.
+    clear_http_memory_cache()
     _beat("products", "починаю товари…")
 
     rows = [None] * total
@@ -845,7 +845,7 @@ def run_catalog(
                 break
             if batch_start:
                 release_host_pressure()
-                time.sleep(12)
+                time.sleep(BATCH_PAUSE_SEC)
             batch = list(enumerate(catalog[batch_start:batch_start + BATCH_SIZE], batch_start))
             with ThreadPoolExecutor(max_workers=parallel) as pool:
                 futs = [pool.submit(work, idx, product) for idx, product in batch]
