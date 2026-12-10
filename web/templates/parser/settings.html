@@ -3,7 +3,7 @@
 {% block title %}Парсер — налаштування — Cosmy Agent{% endblock %}
 {% block mobile_title %}Налаштування{% endblock %}
 {% block head %}
-<link rel="stylesheet" href="/static/css/parser.css?v=20261012m">
+<link rel="stylesheet" href="/static/css/parser.css?v=20261210sites">
 {% endblock %}
 {% block content %}
 <div class="parser-shell">
@@ -56,15 +56,28 @@
             </label>
         </div>
 
-        <h2>Магазини для парсингу</h2>
-        <p class="panel-lead">Увімкніть лише ті сайти, які потрібні зараз. Вимкнені пропускаються при наступному звіті (якщо підтримано рантаймом).</p>
-        <div class="parser-sites-grid">
+        <h2>Канали парсингу</h2>
+        <p class="panel-lead">
+            Оберіть, які магазини опитувати. Вимкнені канали повністю пропускаються на наступних запусках.
+            <span id="parserSitesCount" class="parser-sites-count"></span>
+        </p>
+        <div class="parser-sites-toolbar" role="group" aria-label="Швидкий вибір каналів">
+            <button type="button" class="btn btn-secondary btn-sm" data-sites-action="all">Увімкнути всі</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-sites-action="none">Вимкнути всі</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-sites-action="working" title="Без Cloudflare / капчі">Лише робочі</button>
+        </div>
+        <div class="parser-sites-grid" id="parserSitesGrid">
             {% for site in site_meta %}
-            <label class="parser-site">
-                <input type="checkbox" name="enabled_sites" value="{{ site.name }}" {% if site.enabled %}checked{% endif %}>
+            <label class="parser-site{% if site.default_off %} parser-site--blocked{% endif %}">
+                <input type="checkbox"
+                       name="enabled_sites"
+                       value="{{ site.name }}"
+                       data-default-off="{{ '1' if site.default_off else '0' }}"
+                       {% if site.enabled %}checked{% endif %}>
                 <span>
                     <strong>{{ site.name }}</strong>
-                    <small>{{ site.kind_label or site.kind }}</small>
+                    <small>{{ site.kind_label or site.kind }}{% if site.base_url %} · {{ site.base_url | replace('https://', '') | replace('http://', '') | replace('www.', '') }}{% endif %}</small>
+                    {% if site.block_hint %}<em class="parser-site-hint">блок: {{ site.block_hint }}</em>{% endif %}
                 </span>
             </label>
             {% endfor %}
@@ -75,6 +88,32 @@
             <a href="/parser/brands" class="btn btn-secondary">До брендів</a>
         </div>
     </form>
+    <script>
+    (function () {
+      var grid = document.getElementById('parserSitesGrid');
+      var countEl = document.getElementById('parserSitesCount');
+      if (!grid) return;
+      var boxes = Array.prototype.slice.call(grid.querySelectorAll('input[name="enabled_sites"]'));
+      function refreshCount() {
+        if (!countEl) return;
+        var on = boxes.filter(function (b) { return b.checked; }).length;
+        countEl.textContent = 'Увімкнено: ' + on + ' / ' + boxes.length;
+      }
+      boxes.forEach(function (b) { b.addEventListener('change', refreshCount); });
+      document.querySelectorAll('[data-sites-action]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var action = btn.getAttribute('data-sites-action');
+          boxes.forEach(function (b) {
+            if (action === 'all') b.checked = true;
+            else if (action === 'none') b.checked = false;
+            else if (action === 'working') b.checked = b.getAttribute('data-default-off') !== '1';
+          });
+          refreshCount();
+        });
+      });
+      refreshCount();
+    })();
+    </script>
 
     <div class="parser-panel">
         <h2>Дані парсера</h2>

@@ -281,6 +281,12 @@ def _apply_settings(settings: dict | None) -> None:
         cr.AT_MARKET_PCT = float(settings["at_market_pct"])
     if settings.get("suspicious_gap_pct") is not None:
         cr.SUSPICIOUS_GAP_PCT = float(settings["suspicious_gap_pct"])
+    try:
+        if hasattr(cp, "warm_proxy_pool") and getattr(cp, "proxy_configured", lambda: False)():
+            warmed = cp.warm_proxy_pool()
+            logger.info("Worker proxy pool warmed: %s endpoints, sites=%s", warmed, len(active))
+    except Exception:
+        logger.exception("Worker proxy pool warm-up failed")
 
 
 def _can_accept_job() -> tuple[bool, str]:

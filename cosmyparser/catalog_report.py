@@ -35,6 +35,7 @@ from cosmy_parse import (
     extract_brand,
     extract_volumes,
     format_volume,
+    kinds_compatible,
     VOLUME_RE,
     market_summary,
     normalize_text,
@@ -220,7 +221,27 @@ def classify(product: dict, item: dict, ref_volume) -> str:
     price = valid_price(item.get("price"))
     our = product.get("our_price")
     vol = _volume_raw(item)
+    title = item.get("title") or item.get("best_title") or ""
+    form_query = " ".join(
+        part
+        for part in (
+            product.get("query"),
+            product.get("name"),
+            product.get("name_uk"),
+            product.get("option_value"),
+            format_volume(ref_volume) if ref_volume else None,
+        )
+        if part
+    )
+    if form_query and title and not kinds_compatible(form_query, title):
+        return "low_match"
     if ref_volume is not None and vol is not None and not volumes_equal(vol, ref_volume):
+        return "other_volume"
+    if (
+        ref_volume is not None
+        and vol is not None
+        and ref_volume[1] != vol[1]
+    ):
         return "other_volume"
     if item.get("in_stock") is False:
         return "out_of_stock"

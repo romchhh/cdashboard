@@ -228,24 +228,33 @@ def test_deadline_cut_with_no_brand_stays_unparsed():
     assert priced["unfinished"] is False
 
 
-def test_deadline_cut_does_not_count_as_an_attempt():
+def test_deadline_and_hang_count_as_attempts():
     import web.parser_service as ps
 
     cut = _dead_row(5)
     ps.note_search_attempt(cut)
-    assert cut.get("attempts") in (None, 0)
+    assert cut["attempts"] == 1
     hung = {
         "id": 6,
         "shops": {"A": {"status": "unavailable", "reason": "магазин завис під час запиту"}},
     }
     ps.note_search_attempt(hung)
-    assert hung.get("attempts") in (None, 0)
+    assert hung["attempts"] == 1
     asked = {
         "id": 7,
         "shops": {"A": {"status": "unavailable", "reason": "сайт не відповів"}},
     }
     ps.note_search_attempt(asked)
     assert asked["attempts"] == 1
+    # Після PARSE_ATTEMPTS дедлайн більше не «unfinished».
+    cut2 = _dead_row(8)
+    cut2["attempts"] = ps.PARSE_ATTEMPTS - 1
+    ps.note_search_attempt(cut2)
+    assert cut2["attempts"] == ps.PARSE_ATTEMPTS
+    assert cut2.get("parsed_at")
+    ps.mark_row_coverage_state(cut2)
+    assert cut2["unfinished"] is False
+    assert ps.row_search_finished(cut2) is True
 
 
 def test_deadline_cut_rows_queue_before_retries(monkeypatch):
@@ -304,6 +313,7 @@ def test_catchup_keeps_fresh_prices_and_takes_stale_or_missed(monkeypatch):
     from datetime import date
 
     today = date(2026, 12, 4)
+    monkeypatch.setattr(ps, "_kyiv_today", lambda: today)
     rows = [
         {
             "id": 1,
@@ -641,6 +651,22 @@ def test_brand_still_has_unfinished_after_chunk(monkeypatch):
     assert ps.brand_still_has_unfinished("X", items, report_done) is False
     report_dead = {"rows": [_dead_row(i) for i in range(90)]}
     assert ps.brand_still_has_unfinished("X", items, report_dead) is True
+    # Навіть якщо каталог «закритий» по id — дедлайн у звіті лишає хвіст.
+    assert ps.report_has_coverage_gaps(report_dead) is True
+    assert ps.brand_still_has_unfinished("X", [{"id": i} for i in range(90)], report_dead) is True
+
+
+def test_requeue_unfinished_outside_night_still_queues(monkeypatch):
+    import web.parser_service as ps
+
+    saved = {}
+
+    monkeypatch.setattr(ps, "parser_auto_rotation_allowed", lambda now=None: False)
+    monkeypatch.setattr(ps, "_load_rotation", lambda: {"pending": ["A"], "done": ["Curaprox"], "current": None})
+    monkeypatch.setattr(ps, "_save_rotation", lambda state: saved.update(state))
+    monkeypatch.setattr(ps, "append_parse_event", lambda **kwargs: None)
+    ps._requeue_unfinished_brand("Curaprox", at_front=True)
+    assert saved["pending"][0] == "Curaprox"
 
 
 def test_url_150ml_is_not_a_500ml_price():

@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 import threading
@@ -29,6 +30,31 @@ from urllib.parse import parse_qs, quote, urlencode, urljoin, urlparse, urlunpar
 
 import requests
 from bs4 import BeautifulSoup
+
+try:
+    from http_proxy import (  # type: ignore
+        acquire_proxy,
+        clear_host_proxy_preference,
+        host_prefers_proxy,
+        invalidate_sticky_proxy,
+        mark_host_needs_proxy,
+        proxy_configured,
+        requests_proxies,
+        response_looks_blocked,
+        warm_proxy_pool,
+    )
+except ImportError:  # pragma: no cover — пакетний імпорт з web/
+    from cosmyparser.http_proxy import (  # type: ignore
+        acquire_proxy,
+        clear_host_proxy_preference,
+        host_prefers_proxy,
+        invalidate_sticky_proxy,
+        mark_host_needs_proxy,
+        proxy_configured,
+        requests_proxies,
+        response_looks_blocked,
+        warm_proxy_pool,
+    )
 
 HEADERS = {
     "User-Agent": (
@@ -46,7 +72,8 @@ LISTING_MATCH_POOL = 40
 MIN_PRICE = 10
 
 VOLUME_RE = re.compile(
-    r"(?<![a-zа-яіїєґё0-9])(\d+(?:[.,]\d+)?)\s*-?\s*(мл|ml|мг|mg|г|g|кг|kg|шт|pcs)\b",
+    r"(?<![a-zа-яіїєґё0-9])(\d+(?:[.,]\d+)?)\s*-?\s*"
+    r"(мл|ml|мг|mg|г|g|кг|kg|шт|pcs|капсул\w*|capsules?|таблет\w*|tablets?)\b",
     flags=re.IGNORECASE,
 )
 PERCENT_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*%")
@@ -75,6 +102,18 @@ UNIT_MAP = {
     "kg": "kg",
     "шт": "pcs",
     "pcs": "pcs",
+    "капсул": "pcs",
+    "капсула": "pcs",
+    "капсули": "pcs",
+    "капсулах": "pcs",
+    "capsule": "pcs",
+    "capsules": "pcs",
+    "таблет": "pcs",
+    "таблетка": "pcs",
+    "таблетки": "pcs",
+    "таблеток": "pcs",
+    "tablet": "pcs",
+    "tablets": "pcs",
 }
 UNIT_LABEL = {
     "ml": "мл",
@@ -94,18 +133,38 @@ KIND_TOKENS = {
     "toner": ("toner", "tonic", "тонік", "тоник"),
     "peel": ("peel", "пілінг", "пилинг"),
     "shampoo": ("shampoo", "шампунь"),
-    "conditioner": ("conditioner", "кондиціонер", "кондиционер", "бальзам"),
+    "conditioner": ("conditioner", "кондиціонер", "кондиционер"),
     "mousse": ("mousse", "мус", "мусс"),
     "lotion": ("lotion", "лосьйон", "лосьон"),
     "spray": ("spray", "спрей"),
     "mist": ("mist", "міст"),
     "fluid": ("fluid", "флюїд", "флюид"),
     "milk": ("milk", "молочко"),
+    "stick": ("stick", "стік", "стик"),
+    "balm": ("balm", "бальзам"),
+    "brush": ("brush", "brush-on", "щітк", "кист"),
+    "powder": ("powder", "пудра", "розсипчаст"),
+    "mascara": ("mascara", "туш"),
+    "wipe": ("wipe", "wipes", "серветк"),
+    # Капсули / вітаміни / добавки — окрема форма, не змішувати з топікою (лосьйон тощо).
+    "capsule": ("capsule", "capsules", "капсул", "softgel", "tablet", "tablets", "таблетк", "пігул"),
+    # Токени вже під normalize_text (і→и), бо product_kinds шукає в нормалізованому blob.
+    "supplement": (
+        "supplement", "добавк", "дієтичн", "drinkable", "питна",
+        "food supplement", "молекулярнии комплекс", "молекулярний комплекс",
+        "molecular food", "molecular complex", "hair growth complex", "молекулярн",
+    ),
 }
+_TOPICAL_KINDS = frozenset({
+    "cream", "gel", "serum", "cleanser", "mask", "oil", "toner", "peel",
+    "shampoo", "conditioner", "mousse", "lotion", "spray", "mist", "fluid", "milk",
+    "stick", "balm", "brush", "powder", "mascara", "wipe",
+})
+_ORAL_KINDS = frozenset({"capsule", "supplement"})
 KIND_CONFLICTS = (
-    ({"cream"}, {"cleanser", "gel", "peel", "mousse", "shampoo"}),
+    ({"cream"}, {"cleanser", "gel", "peel", "mousse", "shampoo", "stick", "brush", "powder", "mascara", "wipe"}),
     ({"cleanser", "gel"}, {"cream", "serum"}),
-    ({"serum"}, {"cleanser", "mask", "cream", "gel", "fluid"}),
+    ({"serum"}, {"cleanser", "mask", "cream", "gel", "fluid", "stick", "balm"}),
     ({"cream"}, {"serum"}),
     ({"fluid"}, {"serum"}),
     ({"milk"}, {"cream", "gel", "serum"}),
@@ -113,10 +172,18 @@ KIND_CONFLICTS = (
     ({"shampoo"}, {"conditioner", "mask", "spray", "cream"}),
     ({"conditioner"}, {"shampoo"}),
     ({"mousse"}, {"cream", "gel"}),
-    ({"spray", "mist"}, {"shampoo", "cream"}),
+    ({"spray", "mist"}, {"shampoo", "cream", "stick"}),
     ({"toner"}, {"cream", "serum", "shampoo"}),
     ({"cream", "gel", "serum", "lotion"}, {"oil"}),
     ({"oil"}, {"cream", "gel", "serum", "mask", "lotion"}),
+    ({"stick"}, {"cream", "serum", "lotion", "balm", "brush", "powder"}),
+    ({"balm"}, {"cream", "serum", "stick", "mascara"}),
+    ({"brush"}, {"cream", "stick", "powder", "balm", "mascara"}),
+    ({"powder"}, {"cream", "stick", "brush", "balm"}),
+    ({"mascara"}, {"cream", "balm", "brush", "powder"}),
+    ({"wipe"}, {"cream", "serum", "lotion", "mask"}),
+    (_ORAL_KINDS, _TOPICAL_KINDS),
+    (_TOPICAL_KINDS, _ORAL_KINDS),
 )
 BRAND_ALIASES = {
     "sesderma": ["sesderma", "ses derma", "сесдерма"],
@@ -165,7 +232,11 @@ MODIFIER_GROUPS = {
     "spray": ("spray", "mist", "спрей"),
     "tint": ("tinted", "color", "colour", "тонуюч", "тональн", "black", "brown", "purple", "violet", "фіолет", "blond", "блонд", "туш"),
     "neck": ("neck", "шиї", "шеи", "декольте"),
-    "supplement": ("supplement", "drinkable", "capsules", "добавка", "питна", "капсул"),
+    "supplement": (
+        "supplement", "drinkable", "capsules", "capsule", "добавка", "питна", "капсул",
+        "молекулярнии комплекс", "молекулярний комплекс", "molecular food",
+        "дієтичн", "вітамінн", "молекулярн",
+    ),
 }
 MODIFIER_TOKENS = {token for group in MODIFIER_GROUPS.values() for token in group if " " not in token}
 MODIFIER_PHRASES = tuple(token for group in MODIFIER_GROUPS.values() for token in group if " " in token)
@@ -1325,6 +1396,10 @@ def reset_host_state() -> None:
         _HOST_WARMED.clear()
         _HOST_COOKIES.clear()
         _HOST_EMPTY_STREAK.clear()
+    try:
+        clear_host_proxy_preference()
+    except Exception:
+        pass
 
 
 def _bounded_io(fn, sem):
@@ -1355,12 +1430,36 @@ def _bounded_io(fn, sem):
     return box.get("value")
 
 
-def _merge_host_cookies(host: str, response) -> None:
+def _cookie_pairs_from_response(response) -> list[tuple[str, str]]:
+    """requests CookieJar і curl_cffi (інколи dict/рядки) → [(name, value)]."""
     jar = getattr(response, "cookies", None)
     if not jar:
-        return
-    fresh = [f"{cookie.name}={cookie.value}" for cookie in jar]
-    if not fresh:
+        return []
+    pairs: list[tuple[str, str]] = []
+    try:
+        if isinstance(jar, dict):
+            for name, value in jar.items():
+                if name and value is not None:
+                    pairs.append((str(name), str(value)))
+            return pairs
+        for cookie in jar:
+            if isinstance(cookie, str):
+                if "=" in cookie:
+                    name, value = cookie.split("=", 1)
+                    pairs.append((name.strip(), value.strip()))
+                continue
+            name = getattr(cookie, "name", None)
+            value = getattr(cookie, "value", None)
+            if name is not None and value is not None:
+                pairs.append((str(name), str(value)))
+    except Exception:
+        return []
+    return pairs
+
+
+def _merge_host_cookies(host: str, response) -> None:
+    fresh_pairs = _cookie_pairs_from_response(response)
+    if not fresh_pairs:
         return
     with _HTTP_LOCK:
         existing = _HOST_COOKIES.get(host, "")
@@ -1370,10 +1469,170 @@ def _merge_host_cookies(host: str, response) -> None:
             if "=" in part:
                 name, value = part.split("=", 1)
                 merged[name.strip()] = value.strip()
-        for part in fresh:
-            name, value = part.split("=", 1)
+        for name, value in fresh_pairs:
             merged[name] = value
         _HOST_COOKIES[host] = "; ".join(f"{k}={v}" for k, v in merged.items())
+
+
+_CURL_IMPERSONATE = (os.getenv("PARSER_IMPERSONATE") or "chrome131").strip() or "chrome131"
+_CURL_IMPERSONATE_FALLBACKS = ("chrome131", "chrome124", "chrome120", "safari17_0")
+
+
+def _curl_cffi_available() -> bool:
+    try:
+        import curl_cffi  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+# Хости, де TLS fingerprint Chrome реально допомагає (навіть напряму).
+_CURL_HOST_HINTS = frozenset(
+    {
+        "notino.ua",
+        "www.notino.ua",
+        "makoko.shop",
+        "www.makoko.shop",
+        "bybeauty.com.ua",
+        "www.bybeauty.com.ua",
+        "pleka.ua",
+        "www.pleka.ua",
+        "ptashuni.com",
+        "www.ptashuni.com",
+    }
+)
+
+
+def _should_impersonate(host: str, proxy_url: Optional[str]) -> bool:
+    """curl_cffi дорожчий — лише через проксі або на «важких» хостах."""
+    if not _curl_cffi_available():
+        return False
+    if proxy_url:
+        return True
+    host_l = (host or "").strip().lower()
+    if host_l in _CURL_HOST_HINTS or host_prefers_proxy(host_l):
+        return True
+    return False
+
+
+def _raw_http(
+    method: str,
+    url: str,
+    *,
+    headers: dict,
+    data: Optional[dict] = None,
+    timeout: float = TIMEOUT,
+    proxy_url: Optional[str] = None,
+    host: str = "",
+    impersonate: Optional[bool] = None,
+):
+    """Один HTTP-запит. curl_cffi лише коли треба (проксі / CF-хост)."""
+    proxies = requests_proxies(proxy_url)
+    use_curl = _should_impersonate(host, proxy_url) if impersonate is None else bool(impersonate)
+    if use_curl and _curl_cffi_available():
+        from curl_cffi import requests as curl_requests
+
+        # Один fingerprint за запит; fallback — лише при мережевій помилці проксі.
+        candidates = [_CURL_IMPERSONATE]
+        if proxy_url:
+            candidates.extend(
+                item for item in _CURL_IMPERSONATE_FALLBACKS if item != _CURL_IMPERSONATE
+            )
+        last_exc: Optional[BaseException] = None
+        for imp in candidates[:2]:
+            try:
+                kwargs = {
+                    "headers": headers,
+                    "timeout": timeout,
+                    "proxies": proxies,
+                    "impersonate": imp,
+                }
+                if method.upper() == "POST":
+                    return curl_requests.post(url, data=data, **kwargs)
+                return curl_requests.get(url, **kwargs)
+            except Exception as exc:  # noqa: BLE001 — пробуємо наступний fingerprint
+                last_exc = exc
+                continue
+        if last_exc:
+            raise last_exc
+    if method.upper() == "POST":
+        return requests.post(
+            url, data=data, headers=headers, timeout=timeout, proxies=proxies
+        )
+    return requests.get(url, headers=headers, timeout=timeout, proxies=proxies)
+
+
+def _http_with_proxy_fallback(
+    method: str,
+    url: str,
+    *,
+    headers: dict,
+    data: Optional[dict] = None,
+    timeout: float = TIMEOUT,
+    host: str = "",
+):
+    """Прямий → sticky (на хост) → ротація IP цього хоста.
+
+    Якщо хост уже різав IP у цьому процесі — одразу з проксі (економія часу).
+    """
+    prefer = bool(host and host_prefers_proxy(host) and proxy_configured())
+    modes: list[str] = []
+    if prefer:
+        modes.extend(["sticky", "rotate"])
+    else:
+        modes.append("direct")
+        if proxy_configured():
+            modes.extend(["sticky", "rotate"])
+
+    last = None
+    for mode in modes:
+        proxy_url = None
+        if mode == "sticky":
+            proxy_url = acquire_proxy(sticky=True, rotate=False, host=host)
+            if not proxy_url:
+                continue
+        elif mode == "rotate":
+            invalidate_sticky_proxy(host)
+            proxy_url = acquire_proxy(sticky=True, rotate=True, host=host)
+            if not proxy_url:
+                continue
+        try:
+            last = _raw_http(
+                method,
+                url,
+                headers=headers,
+                data=data,
+                timeout=timeout,
+                proxy_url=proxy_url,
+                host=host,
+            )
+        except requests.RequestException:
+            if mode == "direct" and proxy_configured():
+                mark_host_needs_proxy(host)
+                continue
+            if mode == "sticky":
+                invalidate_sticky_proxy(host)
+                continue
+            raise
+        body = ""
+        try:
+            body = last.text or ""
+        except Exception:
+            body = ""
+        if not response_looks_blocked(last.status_code, body):
+            return last
+        if mode == "direct":
+            mark_host_needs_proxy(host)
+            with _HTTP_LOCK:
+                if host:
+                    _HOST_NOTE[host] = "блок/капча — повтор через проксі"
+            continue
+        if mode == "sticky":
+            invalidate_sticky_proxy(host)
+            continue
+        # rotate теж заблокований — віддаємо як є
+        break
+    return last
 
 
 def _warmup_host(host: str, headers: dict, debug: bool = False) -> None:
@@ -1386,7 +1645,7 @@ def _warmup_host(host: str, headers: dict, debug: bool = False) -> None:
         _HOST_WARMED.add(host)
     try:
         response = _bounded_io(
-            lambda: requests.get(origin, headers=headers, timeout=TIMEOUT),
+            lambda: _http_with_proxy_fallback("GET", origin, headers=headers, host=host),
             _host_sem(host),
         )
         if response in ("busy", "hung") or response is None:
@@ -1404,6 +1663,7 @@ def fetch_text(url: str, debug: bool = False, extra_headers: Optional[dict] = No
 
     Кешуються лише успішні відповіді (200 / спец-404); таймаути, 403 і 5xx не кешуються,
     щоб тимчасовий збій не став «постійним» на весь прогін.
+    При 403/капчі — повтор через Webshare-проксі (як у Carbot); хост далі одразу через проксі.
     """
     headers = dict(HEADERS)
     if extra_headers:
@@ -1432,9 +1692,18 @@ def fetch_text(url: str, debug: bool = False, extra_headers: Optional[dict] = No
         if cookie:
             req_headers["Cookie"] = cookie
         try:
-            r = _bounded_io(lambda: requests.get(url, headers=req_headers, timeout=TIMEOUT), sem)
+            _hdrs = req_headers
+            r = _bounded_io(
+                lambda hdrs=_hdrs: _http_with_proxy_fallback(
+                    "GET", url, headers=hdrs, host=host
+                ),
+                sem,
+            )
             if r in ("busy", "hung"):
                 _host_result(host, False)
+                # Зависання часто = блок: наступні спроби/товари цього хоста — через проксі.
+                if proxy_configured():
+                    mark_host_needs_proxy(host)
                 break
             _merge_host_cookies(host, r)
             challenge = JS_COOKIE_CHALLENGE_RE.search(r.text[:3000]) if len(r.content) < 4000 else None
@@ -1447,24 +1716,21 @@ def fetch_text(url: str, debug: bool = False, extra_headers: Optional[dict] = No
                 continue
             if debug:
                 print(f"    [debug] GET {url} → статус {r.status_code}, {len(r.content)} байт")
-            if r.status_code == 429 or "перевірка безпеки" in (r.text or "")[:2500].lower():
+            if response_looks_blocked(r.status_code, r.text or ""):
+                # Fallback уже відпрацював усередині; фіксуємо хост і не крутимо далі.
+                mark_host_needs_proxy(host)
                 with _HTTP_LOCK:
                     _HOST_NOTE[host] = "магазин показав перевірку безпеки"
                 _host_result(host, False)
                 break
-            if r.status_code == 403 and attempt < 2:
-                _warmup_host(host, headers, debug=debug)
-                time.sleep(0.6 * (attempt + 1))
-                continue
             if r.status_code >= 500 and attempt < 2:
                 time.sleep(1.5 * (attempt + 1))
                 continue
-            if r.status_code >= 500 or r.status_code == 429 or r.status_code == 403:
+            if r.status_code >= 500:
                 _host_result(host, False)
                 break
             _host_result(host, True)
             if r.status_code == 404 and host in EMPTY_SEARCH_404_HOSTS and len(r.content) > 20000:
-                # цей магазин віддає 404 + повну сторінку на порожній пошук
                 result = r.json() if as_json else r.text
                 cacheable = True
                 break
@@ -1483,6 +1749,8 @@ def fetch_text(url: str, debug: bool = False, extra_headers: Optional[dict] = No
             if debug:
                 print(f"    [debug] GET {url} → помилка: {e}")
             _host_result(host, False)
+            if proxy_configured():
+                mark_host_needs_proxy(host)
             if attempt == 0 and not _host_is_down(host):
                 time.sleep(1.0)
                 continue
@@ -1529,29 +1797,31 @@ def fetch_post_text(
         if cookie:
             req_headers["Cookie"] = cookie
         try:
+            _hdrs = req_headers
             r = _bounded_io(
-                lambda: requests.post(url, data=data, headers=req_headers, timeout=TIMEOUT),
+                lambda hdrs=_hdrs: _http_with_proxy_fallback(
+                    "POST", url, headers=hdrs, data=data, host=host
+                ),
                 sem,
             )
             if r in ("busy", "hung"):
                 _host_result(host, False)
+                if proxy_configured():
+                    mark_host_needs_proxy(host)
                 break
             _merge_host_cookies(host, r)
             if debug:
                 print(f"    [debug] POST {url} → статус {r.status_code}, {len(r.content)} байт")
-            if r.status_code == 429 or "перевірка безпеки" in (r.text or "")[:2500].lower():
+            if response_looks_blocked(r.status_code, r.text or ""):
+                mark_host_needs_proxy(host)
                 with _HTTP_LOCK:
                     _HOST_NOTE[host] = "магазин показав перевірку безпеки"
                 _host_result(host, False)
                 break
-            if r.status_code == 403 and attempt < 2:
-                _warmup_host(host, headers, debug=debug)
-                time.sleep(0.6 * (attempt + 1))
-                continue
             if r.status_code >= 500 and attempt < 2:
                 time.sleep(1.5 * (attempt + 1))
                 continue
-            if r.status_code >= 500 or r.status_code == 429 or r.status_code == 403:
+            if r.status_code >= 500:
                 _host_result(host, False)
                 break
             _host_result(host, True)
@@ -1566,6 +1836,8 @@ def fetch_post_text(
             if debug:
                 print(f"    [debug] POST {url} → помилка: {e}")
             _host_result(host, False)
+            if proxy_configured():
+                mark_host_needs_proxy(host)
             if attempt == 0 and not _host_is_down(host):
                 time.sleep(1.0)
                 continue
@@ -1775,19 +2047,60 @@ def product_kinds(text: str) -> set:
     blob = f" {normalize_text(text)} "
     found = set()
     for kind, tokens in KIND_TOKENS.items():
-        if any(token in blob for token in tokens):
+        if any(normalize_text(token) in blob for token in tokens):
             found.add(kind)
     return found
 
 
+def _supplement_signal(text: str) -> bool:
+    blob = f" {normalize_text(text)} "
+    if product_kinds(text) & _ORAL_KINDS:
+        return True
+    for token in MODIFIER_GROUPS["supplement"]:
+        needle = normalize_text(token)
+        if not needle:
+            continue
+        if " " in needle:
+            if needle in blob:
+                return True
+        elif needle in set(blob.split()):
+            return True
+    return False
+
+
 def kinds_compatible(query: str, title: str) -> bool:
     q_kinds, t_kinds = product_kinds(query), product_kinds(title)
+    q_oral = bool(q_kinds & _ORAL_KINDS) or _supplement_signal(query)
+    t_oral = bool(t_kinds & _ORAL_KINDS) or _supplement_signal(title)
+    q_topical = bool(q_kinds & _TOPICAL_KINDS)
+    t_topical = bool(t_kinds & _TOPICAL_KINDS)
+    # Добавка / капсули ≠ лосьйон / крем / шампунь тієї ж лінійки.
+    if q_oral and t_topical and not t_oral:
+        return False
+    if t_oral and q_topical and not q_oral:
+        return False
     if not q_kinds or not t_kinds:
         return True
     for left, right in KIND_CONFLICTS:
         if q_kinds & left and t_kinds & right and not (t_kinds & left):
             return False
     return True
+
+
+def volume_units_compatible(query: str, title: str, product: Optional[dict] = None) -> bool:
+    """шт/капсули не змішуємо з мл/г у назві конкурента."""
+    q_vols = extract_volumes(query)
+    t_vols = extract_volumes(title)
+    if product:
+        for key in ("volume", "volume_raw"):
+            raw = product.get(key)
+            if isinstance(raw, tuple) and len(raw) == 2:
+                t_vols = t_vols or [raw]
+            elif isinstance(raw, str) and raw.strip():
+                t_vols = t_vols or extract_volumes(raw)
+    if not q_vols or not t_vols:
+        return True
+    return q_vols[0][1] == t_vols[0][1]
 
 
 def brand_matches(query: str, title: str, url: str = "") -> bool:
@@ -3196,6 +3509,16 @@ def parse_price(value) -> Optional[float]:
     return parsed[-1] if parsed else None
 
 
+def _normalize_volume_unit(unit: str) -> Optional[str]:
+    raw = (unit or "").lower()
+    norm = UNIT_MAP.get(raw)
+    if norm:
+        return norm
+    if raw.startswith(("капсул", "capsule", "таблет", "tablet", "пігул")):
+        return "pcs"
+    return None
+
+
 def extract_volumes(text: str) -> list:
     found = []
     seen = set()
@@ -3204,7 +3527,7 @@ def extract_volumes(text: str) -> list:
             value = float(amount.replace(",", "."))
         except ValueError:
             continue
-        norm = UNIT_MAP.get(unit.lower())
+        norm = _normalize_volume_unit(unit)
         if not norm:
             continue
         key = (value, norm)
@@ -4418,7 +4741,10 @@ def candidate_score(query: str, product: dict, *, trust_brand_context: bool = Fa
     url = product.get("url") or ""
     if not trust_brand_context and not brand_matches(query, title, url):
         return 0.0
-    if not kinds_compatible(identity_query(query) + " " + query, title):
+    identity = identity_query(query) + " " + query
+    if not kinds_compatible(identity, title):
+        return 0.0
+    if not volume_units_compatible(identity, title, product):
         return 0.0
     if _line_token_conflict(query, title, url):
         return 0.0
@@ -4993,6 +5319,15 @@ def search_all(
     catalog: bool = False,
 ) -> dict:
     reset_site_strikes()
+    # Один раз на процес підвантажити Proxy List — далі sticky без API-stampede.
+    try:
+        if proxy_configured() and not getattr(search_all, "_proxy_warmed", False):
+            n = warm_proxy_pool()
+            search_all._proxy_warmed = True  # type: ignore[attr-defined]
+            if debug:
+                print(f"  [debug] proxy pool warmed: {n}")
+    except Exception:
+        pass
     hits = []
     misses = []
     # Каталог і ремонт пачки дедлайн не беруть: він ріже хвіст черги.

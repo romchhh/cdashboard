@@ -145,6 +145,27 @@ CASES = [
         "HydroPeptide Solar Dew SPF 30 Сонцезахисна сироватка",
         True,
     ),
+    # TRX2: капсули/комплекс ≠ лосьйон тієї ж лінійки
+    (
+        "Oxford Biolabs TRX2 Молекулярний комплекс проти випадіння волосся",
+        "Лосьйон Oxford Biolabs TRX2 Hair Revitalizing Lotion",
+        False,
+    ),
+    (
+        "Oxford Biolabs TRX2 Молекулярний комплекс проти випадіння волосся",
+        "Молекулярний комплекс проти випадіння волосся Oxford Biolabs TRX2 90 шт",
+        True,
+    ),
+    (
+        "Oxford Biolabs TRX2 Hair Revitalizing Lotion Відновлюючий лосьйон",
+        "Молекулярний комплекс проти випадіння волосся Oxford Biolabs TRX2",
+        False,
+    ),
+    (
+        "Oxford Biolabs TRX2 Hair Revitalizing Lotion Відновлюючий лосьйон",
+        "Відновлюючий лосьйон проти випадіння волосся Oxford Biolabs TRX2 Hair Revitalizing Lotion",
+        True,
+    ),
 ]
 
 

@@ -444,9 +444,23 @@
   margin-bottom: 1.15rem;
 }
 
+.parser-sites-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin: 0.35rem 0 0.65rem;
+}
+
+.parser-sites-count {
+  display: inline-block;
+  margin-left: 0.35rem;
+  color: var(--muted, #6b7280);
+  font-weight: 600;
+}
+
 .parser-sites-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
   gap: 0.45rem;
   margin: 0.5rem 0 1rem;
 }
@@ -462,6 +476,11 @@
   cursor: pointer;
 }
 
+.parser-site--blocked {
+  background: #fff7ed;
+  border-color: rgba(194, 65, 12, 0.22);
+}
+
 .parser-site strong {
   display: block;
   font-size: 0.86rem;
@@ -470,6 +489,15 @@
 .parser-site small {
   color: var(--muted, #6b7280);
   font-size: 0.72rem;
+}
+
+.parser-site-hint {
+  display: block;
+  margin-top: 0.15rem;
+  color: #c2410c;
+  font-size: 0.7rem;
+  font-style: normal;
+  font-weight: 600;
 }
 
 .parser-search-row {

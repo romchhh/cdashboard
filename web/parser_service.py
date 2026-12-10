@@ -85,8 +85,19 @@ _DEFAULT_SETTINGS = {
     "at_market_pct": 3.0,
     "suspicious_gap_pct": 35.0,
     "min_similarity": 0.58,
-    "enabled_sites": [],  # відсутній ключ у файлі = усі; збережений [] = усі вимкнені
+    "enabled_sites": [],  # відсутній ключ у файлі = усі крім DEFAULT_DISABLED_SITES; збережений [] = усі вимкнені
     "disabled_brands": [],  # brand names excluded from parsing
+}
+
+# Канали з CF/капчею — за замовчуванням не парсимо (можна знову увімкнути в /parser/settings).
+DEFAULT_DISABLED_SITES = frozenset({"Notino", "ByBeauty", "Pleka", "Makoko", "Ptashuni", "Skinkits"})
+SITE_BLOCK_HINTS = {
+    "Notino": "Cloudflare",
+    "ByBeauty": "перевірка безпеки",
+    "Pleka": "перевірка безпеки",
+    "Makoko": "капча / блок",
+    "Ptashuni": "перевірка безпеки",
+    "Skinkits": "перевірка безпеки",
 }
 
 
@@ -683,6 +694,16 @@ def _read_disabled_names() -> list[str]:
     return store.read_disabled_brands()
 
 
+def default_enabled_sites(all_names: list[str] | None = None) -> list[str]:
+    """Усі канали крім заблокованих CF/капчею."""
+    if all_names is None:
+        _ensure_parser_path()
+        from cosmy_parse import SITES  # type: ignore
+
+        all_names = [s.name for s in SITES]
+    return [n for n in all_names if n not in DEFAULT_DISABLED_SITES]
+
+
 def load_settings() -> dict:
     data = store.read_settings()
     out = dict(_DEFAULT_SETTINGS)
@@ -692,20 +713,33 @@ def load_settings() -> dict:
     from cosmy_parse import SITES  # type: ignore
 
     all_names = [s.name for s in SITES]
-    # Немає збереженого списку — усі магазини. Порожній список після збереження — усі вимкнені.
+    # Немає збереженого списку — усі робочі канали. Порожній список після збереження — усі вимкнені.
     if not isinstance(data, dict) or "enabled_sites" not in data or data.get("enabled_sites") is None:
-        out["enabled_sites"] = all_names
+        out["enabled_sites"] = default_enabled_sites(all_names)
     else:
         saved = data.get("enabled_sites") or []
         if isinstance(saved, str):
             saved = [x.strip() for x in saved.split(",") if x.strip()]
         known = [n for n in saved if n in all_names]
         if saved and not known:
-            out["enabled_sites"] = all_names
+            out["enabled_sites"] = default_enabled_sites(all_names)
         else:
             out["enabled_sites"] = known
     out["disabled_brands"] = _read_disabled_names()
     return out
+
+
+def disable_blocked_sites(*, persist: bool = True) -> list[str]:
+    """Вимкнути DEFAULT_DISABLED_SITES у поточних налаштуваннях. Повертає що саме вимкнули."""
+    current = load_settings()
+    enabled = list(current.get("enabled_sites") or [])
+    removed = [n for n in enabled if n in DEFAULT_DISABLED_SITES]
+    if not removed:
+        return []
+    kept = [n for n in enabled if n not in DEFAULT_DISABLED_SITES]
+    if persist:
+        save_settings({**{k: current[k] for k in _DEFAULT_SETTINGS if k != "disabled_brands"}, "enabled_sites": kept})
+    return removed
 
 
 def save_settings(payload: dict) -> dict:
@@ -1096,6 +1130,10 @@ def catalog_for_brand(brand: str) -> list[dict]:
 
 def merge_brand_rows(brand: str, report: dict | None) -> list[dict]:
     """Усі товари бренду з фіда + дані останнього парсингу (якщо є)."""
+    try:
+        sync_brand_coverage_status(brand, report)
+    except Exception:
+        logger.exception("Failed to sync coverage status for %s", brand)
     catalog = catalog_for_brand(brand)
     report_rows = (report or {}).get("rows") or []
     by_id: dict[Any, dict] = {}
@@ -1238,6 +1276,8 @@ def site_meta() -> list[dict]:
             "kind_label": SITE_KINDS.get(getattr(s, "kind", ""), getattr(s, "kind", "")),
             "base_url": getattr(s, "base_url", ""),
             "enabled": s.name in enabled,
+            "default_off": s.name in DEFAULT_DISABLED_SITES,
+            "block_hint": SITE_BLOCK_HINTS.get(s.name, ""),
         }
         for s in SITES
     ]
@@ -1343,7 +1383,7 @@ def _reconcile_brand_status(
     brands: list[str] | None = None,
     job_error: str | None = None,
 ) -> None:
-    """Скидає залиплі running/error, якщо у SQLite уже є звіт або job не активний."""
+    """Скидає залиплі running/error/partial, якщо у SQLite уже є звіт або job не активний."""
     running_brands = {
         (job.get("brand") or "").strip().lower()
         for job in _running_parser_jobs()
@@ -1356,11 +1396,28 @@ def _reconcile_brand_status(
             count = int(catalog_counts.get(brand) or 0)
             st = dict(status.get(brand) or {})
             prev_state = (st.get("state") or "").strip()
-            if prev_state not in ("running", "error"):
+            if prev_state not in ("running", "error", "partial"):
                 continue
             rep = report_index.get(brand) or {}
             parsed = int(rep.get("parsed_count") or st.get("total") or 0)
-            if prev_state == "running" and brand.strip().lower() in running_brands:
+            brand_l = brand.strip().lower()
+            if prev_state == "running" and brand_l in running_brands:
+                continue
+            # «хвіст у черзі»: зняти, якщо покриття вже зібране; інакше лишити.
+            if prev_state == "partial" and brand_l not in running_brands:
+                try:
+                    saved = load_brand_report(brand)
+                except Exception:
+                    saved = None
+                has_gaps = report_has_coverage_gaps(saved)
+                if not has_gaps and not brand_still_has_unfinished(
+                    brand, catalog_for_brand(brand), saved
+                ):
+                    st.update(_brand_row_from_report(rep, catalog_count=count, parsed_count=parsed))
+                    st["brand"] = brand
+                    status[brand] = st
+                continue
+            if prev_state not in ("running", "error"):
                 continue
             eff = _effective_brand_state(
                 st, rep, catalog_count=count, parsed_count=parsed
@@ -1582,9 +1639,14 @@ def list_brands() -> list[dict]:
         counts[brand] = counts.get(brand, 0) + 1
     report_index = _reports_stats_by_brand()
     status = load_brand_status()
-    if any((row.get("state") or "") in ("running", "error") for row in status.values()):
+    if any((row.get("state") or "") in ("running", "error", "partial") for row in status.values()):
         _reconcile_brand_status(report_index, counts)
         status = load_brand_status()
+    try:
+        reconcile_all_coverage_statuses(force=False)
+        status = load_brand_status()
+    except Exception:
+        logger.exception("Failed to sync brand coverage on list_brands")
     disabled = disabled_brand_set()
     out = []
     for brand, total in sorted(counts.items(), key=lambda x: x[0].lower()):
@@ -1742,23 +1804,38 @@ def row_was_deadline_cut(row: dict) -> bool:
 
 
 def note_search_attempt(row: dict) -> None:
-    """Живий прохід, де магазин мовчав. Обріз дедлайном і обірваний запит спробою не рахуються."""
+    """Живий прохід, де магазин мовчав / обрізало дедлайном — рахуємо спробу.
+
+    Після PARSE_ATTEMPTS UI більше не показує «ще не парсилось»; catchup повернеться
+    за CATCHUP_DAYS, а не крутитиме той самий хвіст безкінечно.
+    """
     if not isinstance(row, dict):
         return
-    if not row_has_unanswered_shop(row) or row_was_deadline_cut(row) or row_has_unasked_shop(row):
+    if not (
+        row_has_unanswered_shop(row)
+        or row_was_deadline_cut(row)
+        or row_has_unasked_shop(row)
+    ):
         return
     try:
         attempts = int(row.get("attempts") or 0)
     except (TypeError, ValueError):
         attempts = 0
     row["attempts"] = attempts + 1
+    if row["attempts"] >= PARSE_ATTEMPTS and not row.get("parsed_at"):
+        # Фіксуємо день проходу, щоб age-catchup не бачив рядок як «ніколи».
+        row["parsed_at"] = _kyiv_now().isoformat(timespec="seconds")
 
 
 def row_shop_coverage_failed(row: dict) -> bool:
     """Магазин не відповів — товар ще в черзі, але не довше ніж PARSE_ATTEMPTS проходів."""
     if not isinstance(row, dict) or not row.get("shops"):
         return False
-    if not row_has_unanswered_shop(row):
+    if not (
+        row_has_unanswered_shop(row)
+        or row_was_deadline_cut(row)
+        or row_has_unasked_shop(row)
+    ):
         return False
     try:
         attempts = int(row.get("attempts") or 0)
@@ -1944,6 +2021,15 @@ def row_parsed_day(row: dict | None, *, report_at: str | None = None) -> date | 
     return _parse_parsed_day(report_at)
 
 
+def _row_attempts(row: dict | None) -> int:
+    if not isinstance(row, dict):
+        return 0
+    try:
+        return int(row.get("attempts") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 def row_needs_catchup(
     row: dict | None,
     *,
@@ -1951,17 +2037,25 @@ def row_needs_catchup(
     report_at: str | None = None,
     days: int = CATCHUP_DAYS,
 ) -> bool:
-    if isinstance(row, dict) and row_has_unasked_shop(row):
+    if not isinstance(row, dict):
         return True
-    if isinstance(row, dict) and row_has_unanswered_shop(row):
-        try:
-            attempts = int(row.get("attempts") or 0)
-        except (TypeError, ValueError):
-            attempts = 0
+    silent = (
+        row_has_unasked_shop(row)
+        or row_was_deadline_cut(row)
+        or row_has_unanswered_shop(row)
+    )
+    if silent:
+        attempts = _row_attempts(row)
         if attempts < PARSE_ATTEMPTS:
             return True
+        # Після ліміту спроб — лише періодичний catchup за віком, не вічний хвіст.
         if not row_has_real_answer(row):
-            return False
+            parsed = row_parsed_day(row, report_at=report_at) or _parse_parsed_day(
+                row.get("parsed_at")
+            ) or _parse_parsed_day(report_at)
+            if parsed is None:
+                return True
+            return (today - parsed).days >= int(days)
     parsed = row_parsed_day(row, report_at=report_at)
     if parsed is None:
         return True
@@ -2085,10 +2179,25 @@ def chunk_is_first_pass(brand: str, items: list[dict]) -> bool:
     return False
 
 
+def report_has_coverage_gaps(report: dict | None) -> bool:
+    """У звіті лишилися SKU без повного проходу (дедлайн / мовчання магазинів)."""
+    if not isinstance(report, dict):
+        return False
+    for row in report.get("rows") or []:
+        if not isinstance(row, dict):
+            continue
+        marked = mark_row_coverage_state(dict(row))
+        if marked.get("unfinished") or not row_search_finished(marked):
+            return True
+    return False
+
+
 def brand_still_has_unfinished(brand: str, items: list[dict], report: dict | None = None) -> bool:
     """Чи лишилися SKU після цього чанка (для requeue в кінець черги)."""
     if report is None:
         return bool(pending_brand_products(brand, items))
+    if report_has_coverage_gaps(report):
+        return True
     done: set[Any] = set()
     for row in report.get("rows") or []:
         if row_search_finished(mark_row_coverage_state(dict(row))):
@@ -2369,6 +2478,13 @@ def _apply_runtime_settings(settings: dict) -> None:
     cp.SITES = active
     cr.SITE_NAMES = [s.name for s in active]
     cr.SITES = active
+    # Підвантажити Webshare Proxy List до першого SKU — без stampede з воркерів.
+    try:
+        if hasattr(cp, "warm_proxy_pool") and getattr(cp, "proxy_configured", lambda: False)():
+            warmed = cp.warm_proxy_pool()
+            logger.info("Parser proxy pool warmed: %s endpoints, sites=%s", warmed, len(active))
+    except Exception:
+        logger.exception("Proxy pool warm-up failed")
 
 
 def search_product(query: str, our_price: Any = None) -> dict:
@@ -3078,10 +3194,12 @@ def _run_report_job(
                 return False
             _finalize_ok(saved)
             return True
-        if not brand_still_has_unfinished(brand, full_catalog, saved):
-            _finalize_ok(saved)
-            return True
-        return False
+        if report_has_coverage_gaps(saved) or brand_still_has_unfinished(
+            brand, full_catalog, saved
+        ):
+            return False
+        _finalize_ok(saved)
+        return True
 
     # --- scrape через ParserService API (віддалений або локальний). БД лишається тут. ---
     wave_clock = time.monotonic()
@@ -3772,9 +3890,10 @@ def _requeue_unfinished_brand(brand: str, *, at_front: bool = True) -> None:
 
     at_front=True — терміново (таймаут 7200с). False — після чанка в кінець,
     щоб між брендами була пауза для магазинів.
+    Поза вікном ротації все одно ставимо в pending — advance підхопить уночі.
     """
     brand = (brand or "").strip()
-    if not brand or not parser_auto_rotation_allowed():
+    if not brand:
         return
     try:
         with _ROTATION_LOCK:
@@ -3796,14 +3915,176 @@ def _requeue_unfinished_brand(brand: str, *, at_front: bool = True) -> None:
                 state["current"] = None
             _save_rotation(state)
         place = "перший" if at_front else "в кінці"
+        night = " (чекає нічного вікна)" if not parser_auto_rotation_allowed() else ""
         append_parse_event(
             level="warn",
             kind="schedule",
             brand=brand,
-            message=f"«{brand}» зібрано не до кінця — знову {place} у черзі",
+            message=f"«{brand}» зібрано не до кінця — знову {place} у черзі{night}",
         )
     except Exception:
         logger.exception("Failed to requeue unfinished brand %s", brand)
+
+
+def brand_unfinished_count(brand: str, report: dict | None = None) -> int:
+    """Скільки SKU ще з «ще не парсилось» (дедлайн / обірваний прохід)."""
+    saved = report if isinstance(report, dict) else load_brand_report(brand)
+    if not isinstance(saved, dict):
+        return 0
+    n = 0
+    for row in saved.get("rows") or []:
+        if not isinstance(row, dict):
+            continue
+        marked = mark_row_coverage_state(dict(row))
+        if marked.get("unfinished") or not row_search_finished(marked):
+            n += 1
+    return n
+
+
+def sync_brand_coverage_status(brand: str, report: dict | None = None) -> str | None:
+    """done→partial при хвості дедлайнів; partial→done коли покриття зібране."""
+    brand = (brand or "").strip()
+    if not brand:
+        return None
+    saved = report if isinstance(report, dict) else load_brand_report(brand)
+    status = load_brand_status().get(brand) or {}
+    state = (status.get("state") or "").strip()
+    if state == "running":
+        return state or None
+    unfinished = brand_unfinished_count(brand, saved)
+    has_gaps = unfinished > 0 or report_has_coverage_gaps(saved)
+    if has_gaps and state in ("done", "", "never"):
+        _update_brand_status(
+            brand,
+            state="partial",
+            error=None,
+            source="coverage_sync",
+            total=(status.get("total") or (saved or {}).get("catalog_total")
+                   or (saved or {}).get("total")),
+        )
+        return "partial"
+    if not has_gaps and state == "partial":
+        _update_brand_status(
+            brand,
+            state="done",
+            error=None,
+            source="coverage_sync",
+            last_parsed_at=(saved or {}).get("generated_at") or status.get("last_parsed_at"),
+            total=(status.get("total") or (saved or {}).get("catalog_total")
+                   or (saved or {}).get("total")),
+        )
+        return "done"
+    return state or None
+
+
+_COVERAGE_SYNC_AT = 0.0
+_COVERAGE_SYNC_TTL = 120.0
+
+
+def reconcile_all_coverage_statuses(*, force: bool = False) -> dict:
+    """Масово виставляє partial брендам із хвостом; знімає partial без прогалин.
+
+    Throttled: на list_brands/ротації не частіше ніж раз на 2 хв.
+    """
+    global _COVERAGE_SYNC_AT
+    now = time.monotonic()
+    if not force and now - _COVERAGE_SYNC_AT < _COVERAGE_SYNC_TTL:
+        return {"skipped": True}
+    _COVERAGE_SYNC_AT = now
+    flipped_partial = 0
+    flipped_done = 0
+    unfinished_ranks: list[tuple[int, str]] = []
+    try:
+        names = _enabled_brand_names()
+    except Exception:
+        logger.exception("coverage sync: failed to list brands")
+        return {"ok": False}
+    running = {
+        (job.get("brand") or "").strip().lower()
+        for job in _running_parser_jobs()
+        if (job.get("brand") or "").strip()
+    }
+    for brand in names:
+        if brand.strip().lower() in running:
+            continue
+        try:
+            report = load_brand_report(brand)
+            unfinished = brand_unfinished_count(brand, report)
+            if unfinished:
+                unfinished_ranks.append((unfinished, brand))
+            prev = ((load_brand_status().get(brand) or {}).get("state") or "").strip()
+            nxt = sync_brand_coverage_status(brand, report)
+            if prev != "partial" and nxt == "partial":
+                flipped_partial += 1
+            elif prev == "partial" and nxt == "done":
+                flipped_done += 1
+        except Exception:
+            logger.exception("coverage sync failed for %s", brand)
+    unfinished_ranks.sort(reverse=True)
+    if flipped_partial or flipped_done:
+        append_parse_event(
+            level="info",
+            kind="schedule",
+            message=(
+                f"Синхронізація хвостів: +partial {flipped_partial}, "
+                f"готово {flipped_done}, з прогалинами {len(unfinished_ranks)}"
+            ),
+        )
+    return {
+        "ok": True,
+        "partial": flipped_partial,
+        "done": flipped_done,
+        "unfinished_brands": unfinished_ranks[:30],
+    }
+
+
+def prioritize_unfinished_in_rotation(state: dict, *, limit: int = 12) -> dict:
+    """Ставить бренди з найбільшим хвостом «ще не парсилось» на початок нічної черги."""
+    try:
+        summary = reconcile_all_coverage_statuses(force=True)
+    except Exception:
+        logger.exception("Failed to reconcile coverage before prioritize")
+        summary = {}
+    ranks = list(summary.get("unfinished_brands") or [])
+    if not ranks:
+        # Якщо throttle скинув — швидко зберемо топ з partial-статусів.
+        status = load_brand_status()
+        for brand, row in status.items():
+            if (row or {}).get("state") != "partial":
+                continue
+            try:
+                n = brand_unfinished_count(brand)
+            except Exception:
+                n = 0
+            if n:
+                ranks.append((n, brand))
+        ranks.sort(reverse=True)
+    if not ranks:
+        return state
+    pending = list(state.get("pending") or [])
+    seen = {(b or "").strip().lower() for b in pending if (b or "").strip()}
+    head: list[str] = []
+    for _n, brand in ranks[:limit]:
+        key = brand.strip().lower()
+        if not key or key in seen:
+            continue
+        head.append(brand)
+        seen.add(key)
+    if not head:
+        return state
+    # Прибрати дублікати з хвоста pending, якщо вже були далі в черзі.
+    head_l = {b.lower() for b in head}
+    rest = [b for b in pending if (b or "").strip().lower() not in head_l]
+    new_state = {**state, "pending": head + rest}
+    append_parse_event(
+        level="info",
+        kind="schedule",
+        message=(
+            "Пріоритет хвостів у черзі: "
+            + ", ".join(f"{b}({n})" for n, b in ranks[: min(limit, 8)])
+        ),
+    )
+    return new_state
 
 
 def _rotation_mark_finished(brand: str, *, ok: bool, error: str | None = None) -> None:
@@ -3974,7 +4255,7 @@ def next_catchup_brand(
     skip: set[str] | None = None,
     today: date | None = None,
 ) -> tuple[str | None, int]:
-    """Бренд із найбільшою кількістю товарів без проходу за CATCHUP_DAYS."""
+    """Бренд із найбільшим хвостом: unfinished×3 + catchup SKU."""
     blocked = {item.strip().lower() for item in (skip or set()) if (item or "").strip()}
     moment = today or _kyiv_today()
     catalog = load_catalog()
@@ -3985,7 +4266,13 @@ def next_catchup_brand(
             continue
         needle = name.strip().lower()
         items = [p for p in catalog if (p.get("brand") or "").strip().lower() == needle]
-        count = len(catchup_brand_products(name, items, today=moment))
+        try:
+            unfinished = brand_unfinished_count(name)
+        except Exception:
+            unfinished = 0
+        catchup_n = len(catchup_brand_products(name, items, today=moment))
+        # Дедлайн-хвіст важливіший за звичайний age-catchup.
+        count = catchup_n + unfinished * 3
         if count > best_count:
             best_name, best_count = name, count
     return best_name, best_count
@@ -4008,12 +4295,20 @@ def _maybe_start_catchup(state: dict, names: list[str]) -> str | None:
         recorded = (state.get("catchup") or "").strip()
         if recorded and recorded.lower() in skip:
             return None
+        try:
+            reconcile_all_coverage_statuses(force=False)
+        except Exception:
+            logger.exception("catchup: coverage sync failed")
         brand, count = next_catchup_brand(names, skip=skip)
         if not brand:
             if recorded:
                 state["catchup"] = None
                 _save_rotation(state)
             return None
+        try:
+            sync_brand_coverage_status(brand)
+        except Exception:
+            logger.exception("catchup: failed to mark %s partial", brand)
         status, code = start_report(brand=brand, catchup=True)
         if code != 200:
             return None
@@ -4025,7 +4320,7 @@ def _maybe_start_catchup(state: dict, names: list[str]) -> str | None:
             brand=brand,
             message=(
                 f"Допарсер «{brand}» ({LANE_LABELS.get(status.get('lane') or lane, lane)}): "
-                f"{count} товарів без проходу за {CATCHUP_DAYS} дн."
+                f"пріоритет {count} (хвіст + catchup {CATCHUP_DAYS} дн.)"
             ),
         )
         return brand
@@ -4110,7 +4405,7 @@ def _advance_parser_rotation_locked() -> dict:
                             "Незавершені бренди доповнюються в наступні ночі."
                         ),
                     )
-            state = planned
+            state = prioritize_unfinished_in_rotation(planned, limit=15)
             _save_rotation(state)
             pending_n = len(state.get("pending") or [])
             msg = (

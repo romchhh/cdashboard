@@ -33,13 +33,27 @@ def test_explicit_empty_sites_stay_off(tmp_path, monkeypatch):
     assert ps.load_settings()["enabled_sites"] == []
 
 
-def test_missing_sites_key_means_all(tmp_path, monkeypatch):
+def test_missing_sites_key_means_all_except_blocked(tmp_path, monkeypatch):
     _paths(tmp_path, monkeypatch)
     ps.store.write_settings({"sku_workers": 3}, None, update_sites=False)
     loaded = ps.load_settings()
     assert loaded["sku_workers"] == 3
     assert loaded["enabled_sites"]
     assert len(loaded["enabled_sites"]) > 1
+    for name in ps.DEFAULT_DISABLED_SITES:
+        assert name not in loaded["enabled_sites"]
+
+
+def test_disable_blocked_sites_persists(tmp_path, monkeypatch):
+    _paths(tmp_path, monkeypatch)
+    all_names = ps.site_names()
+    ps.save_settings({"enabled_sites": all_names})
+    removed = ps.disable_blocked_sites()
+    assert set(removed) == set(ps.DEFAULT_DISABLED_SITES)
+    loaded = ps.load_settings()["enabled_sites"]
+    for name in ps.DEFAULT_DISABLED_SITES:
+        assert name not in loaded
+    assert "Makeup" in loaded
 
 
 def test_brand_toggle_does_not_wipe_settings(tmp_path, monkeypatch):
