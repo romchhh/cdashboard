@@ -100,7 +100,7 @@ def _install_network(monkeypatch, *, fail_budget: dict | None = None):
             number = seq["n"]
         return title, number
 
-    def get(url, headers=None, timeout=None):
+    def get(url, headers=None, timeout=None, proxies=None, **kwargs):
         host = urlparse(url).netloc
         with lock:
             calls.append(("GET", host, url, None))
@@ -111,7 +111,7 @@ def _install_network(monkeypatch, *, fail_budget: dict | None = None):
             return _Response(200, _woo(title, number))
         return _Response(200, _card(title, number))
 
-    def post(url, data=None, headers=None, timeout=None):
+    def post(url, data=None, headers=None, timeout=None, proxies=None, **kwargs):
         host = urlparse(url).netloc
         with lock:
             calls.append(("POST", host, url, dict(data or {})))
@@ -123,6 +123,9 @@ def _install_network(monkeypatch, *, fail_budget: dict | None = None):
 
     monkeypatch.setattr(cp.requests, "get", get)
     monkeypatch.setattr(cp.requests, "post", post)
+    # Ізоляція від реального Webshare/curl_cffi у .env розробника.
+    monkeypatch.setattr(cp, "_curl_cffi_available", lambda: False)
+    monkeypatch.setattr(cp, "proxy_configured", lambda: False)
     return calls
 
 
@@ -203,7 +206,7 @@ def test_cooled_host_is_still_requested_and_success_clears_pause(monkeypatch):
     raised = {"n": 0}
     real_get = cp.requests.get
 
-    def flaky_get(url, headers=None, timeout=None):
+    def flaky_get(url, headers=None, timeout=None, proxies=None, **kwargs):
         raised["n"] += 1
         if raised["n"] == 1:
             raise cp.requests.Timeout("once")
@@ -224,7 +227,7 @@ def test_cooled_host_timeout_still_makes_one_request(monkeypatch):
         cp._HOST_FAILS[host] = 9
     calls = {"n": 0}
 
-    def get(url, headers=None, timeout=None):
+    def get(url, headers=None, timeout=None, proxies=None, **kwargs):
         calls["n"] += 1
         raise cp.requests.Timeout("down")
 
@@ -236,13 +239,15 @@ def test_cooled_host_timeout_still_makes_one_request(monkeypatch):
 def test_security_check_is_not_retried_on_get_or_post(monkeypatch):
     _reset()
     monkeypatch.setattr(cp.time, "sleep", lambda *_a, **_k: None)
+    monkeypatch.setattr(cp, "_curl_cffi_available", lambda: False)
+    monkeypatch.setattr(cp, "proxy_configured", lambda: False)
     calls = {"get": 0, "post": 0}
 
-    def get(url, headers=None, timeout=None):
+    def get(url, headers=None, timeout=None, proxies=None, **kwargs):
         calls["get"] += 1
         return _Response(429, "Перевірка безпеки")
 
-    def post(url, data=None, headers=None, timeout=None):
+    def post(url, data=None, headers=None, timeout=None, proxies=None, **kwargs):
         calls["post"] += 1
         return _Response(200, "please wait перевірка безпеки")
 
@@ -283,7 +288,7 @@ def test_hung_http_does_not_hold_the_product_thread(monkeypatch):
     _reset()
     monkeypatch.setattr(cp, "TIMEOUT", 0.2)
 
-    def get(url, headers=None, timeout=None):
+    def get(url, headers=None, timeout=None, proxies=None, **kwargs):
         threading.Event().wait(5)
         return _Response(200, "late")
 
@@ -298,7 +303,7 @@ def test_one_shop_returns_within_its_budget(monkeypatch):
     monkeypatch.setattr(cp, "SITE_CALL_BUDGET", 0.4)
     monkeypatch.setattr(cp, "TIMEOUT", 0.2)
 
-    def get(url, headers=None, timeout=None):
+    def get(url, headers=None, timeout=None, proxies=None, **kwargs):
         threading.Event().wait(5)
         return _Response(200, "<html></html>")
 

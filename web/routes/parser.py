@@ -22,13 +22,28 @@ router = APIRouter(
 )
 
 def _ctx(request: Request, **extra):
+    """Спільний контекст парсера.
+
+    Прапорці (через extra):
+      need_sites / need_site_meta / need_settings / need_brands / need_rotation
+    За замовчуванням — легкий набір для списку брендів (без site_meta).
+    """
+    page = extra.get("page") or ""
+    need_brands = extra.pop("need_brands", True)
+    need_sites = extra.pop("need_sites", page in ("brand", "search", "settings"))
+    need_site_meta = extra.pop("need_site_meta", page == "settings")
+    need_settings = extra.pop("need_settings", page == "settings")
+    need_rotation = extra.pop("need_rotation", page in ("brands", "brand", None, ""))
+
     try:
         brands = extra.pop("brands", None)
-        if brands is None:
+        if brands is None and need_brands:
             brands = ps.list_brands()
-        sites = ps.site_names()
-        site_meta = ps.site_meta()
-        settings = ps.load_settings()
+        elif brands is None:
+            brands = []
+        sites = ps.site_names() if need_sites else []
+        site_meta = ps.site_meta() if need_site_meta else []
+        settings = ps.load_settings() if need_settings else {}
         report_status = extra.pop("report_status", None)
         if report_status is None:
             report_status = ps.report_status()
@@ -38,8 +53,10 @@ def _ctx(request: Request, **extra):
         parsed_sum = sum(int(b.get("parsed_count") or 0) for b in brands)
         log_error_count = ps.recent_log_error_count(120)
         rotation = extra.pop("rotation", None)
-        if rotation is None:
+        if rotation is None and need_rotation:
             rotation = ps.rotation_overview()
+        elif rotation is None:
+            rotation = {}
         load_error = None
     except Exception as exc:  # noqa: BLE001
         sites, site_meta, brands = [], [], []

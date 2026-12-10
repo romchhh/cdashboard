@@ -166,6 +166,26 @@ CASES = [
         "Відновлюючий лосьйон проти випадіння волосся Oxford Biolabs TRX2 Hair Revitalizing Lotion",
         True,
     ),
+    (
+        "SesDerma Abradermol Volcanic Exfoliating Scrub",
+        "Зволожувальний крем Sesderma Abradermol Cream 50 мл",
+        False,
+    ),
+    (
+        "Holy Land Alpha Complex Cleanser 250 мл",
+        "Очищувальна емульсія Holy Land Alpha Complex Cleanser 250 мл",
+        True,
+    ),
+    (
+        "American Crew Classic Forming Cream Крем для волосся 50g",
+        "American Crew Classic Forming Cream 50 g",
+        True,
+    ),
+    (
+        "American Crew Classic Forming Cream Крем для волосся 50g",
+        "American Crew Acumen Firm Hold Grooming Cream Крем для волосся",
+        False,
+    ),
 ]
 
 

@@ -68,12 +68,16 @@ HEADERS = {
 TIMEOUT = 10
 MAX_CANDIDATES = 10
 # Скільки карток з лістингу оцінюємо матчингом (решту відсікаємо префетч-скором).
-LISTING_MATCH_POOL = 40
+LISTING_MATCH_POOL = 64
 MIN_PRICE = 10
 
 VOLUME_RE = re.compile(
     r"(?<![a-zа-яіїєґё0-9])(\d+(?:[.,]\d+)?)\s*-?\s*"
-    r"(мл|ml|мг|mg|г|g|кг|kg|шт|pcs|капсул\w*|capsules?|таблет\w*|tablets?)\b",
+    r"(мл|ml|мг|mg|гр|gr|г|g|кг|kg|шт|pcs|капсул\w*|capsules?|таблет\w*|tablets?)\b",
+    flags=re.IGNORECASE,
+)
+LITER_RE = re.compile(
+    r"(?<![a-zа-яіїєґё0-9])(\d+(?:[.,]\d+)?)\s*(?:літр\w*|литр\w*|л)\b",
     flags=re.IGNORECASE,
 )
 PERCENT_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*%")
@@ -97,6 +101,8 @@ UNIT_MAP = {
     "мг": "mg",
     "mg": "mg",
     "г": "g",
+    "гр": "g",
+    "gr": "g",
     "g": "g",
     "кг": "kg",
     "kg": "kg",
@@ -132,6 +138,7 @@ KIND_TOKENS = {
     "oil": ("oil", "олія", "масло"),
     "toner": ("toner", "tonic", "тонік", "тоник"),
     "peel": ("peel", "пілінг", "пилинг"),
+    "scrub": ("scrub", "скраб", "exfoliat", "гомаж", "gommage"),
     "shampoo": ("shampoo", "шампунь"),
     "conditioner": ("conditioner", "кондиціонер", "кондиционер"),
     "mousse": ("mousse", "мус", "мусс"),
@@ -158,11 +165,12 @@ KIND_TOKENS = {
 _TOPICAL_KINDS = frozenset({
     "cream", "gel", "serum", "cleanser", "mask", "oil", "toner", "peel",
     "shampoo", "conditioner", "mousse", "lotion", "spray", "mist", "fluid", "milk",
-    "stick", "balm", "brush", "powder", "mascara", "wipe",
+    "stick", "balm", "brush", "powder", "mascara", "wipe", "scrub",
 })
 _ORAL_KINDS = frozenset({"capsule", "supplement"})
 KIND_CONFLICTS = (
-    ({"cream"}, {"cleanser", "gel", "peel", "mousse", "shampoo", "stick", "brush", "powder", "mascara", "wipe"}),
+    ({"cream"}, {"cleanser", "gel", "peel", "scrub", "mousse", "shampoo", "stick", "brush", "powder", "mascara", "wipe"}),
+    ({"scrub"}, {"cream", "serum", "shampoo", "oil"}),
     ({"cleanser", "gel"}, {"cream", "serum"}),
     ({"serum"}, {"cleanser", "mask", "cream", "gel", "fluid", "stick", "balm"}),
     ({"cream"}, {"serum"}),
@@ -1606,14 +1614,17 @@ def _http_with_proxy_fallback(
                 proxy_url=proxy_url,
                 host=host,
             )
-        except requests.RequestException:
+        except Exception as exc:  # noqa: BLE001 — curl_cffi кидає свої ConnectionError
+            if not isinstance(exc, requests.RequestException):
+                # Нормалізуємо під існуючу обробку fetch_text.
+                exc = requests.RequestException(str(exc))
             if mode == "direct" and proxy_configured():
                 mark_host_needs_proxy(host)
                 continue
             if mode == "sticky":
                 invalidate_sticky_proxy(host)
                 continue
-            raise
+            raise exc
         body = ""
         try:
             body = last.text or ""
@@ -1699,7 +1710,7 @@ def fetch_text(url: str, debug: bool = False, extra_headers: Optional[dict] = No
                 ),
                 sem,
             )
-            if r in ("busy", "hung"):
+            if r in ("busy", "hung") or r is None:
                 _host_result(host, False)
                 # Зависання часто = блок: наступні спроби/товари цього хоста — через проксі.
                 if proxy_configured():
@@ -1804,7 +1815,7 @@ def fetch_post_text(
                 ),
                 sem,
             )
-            if r in ("busy", "hung"):
+            if r in ("busy", "hung") or r is None:
                 _host_result(host, False)
                 if proxy_configured():
                     mark_host_needs_proxy(host)
@@ -1882,11 +1893,19 @@ def latin_product_name(query: str) -> str:
     folded = fold_diacritics(query or "")
     matches = LATIN_NAME_RE.findall(folded)
     if matches:
-        return max(matches, key=len).strip(" -–—")
-    singles = re.findall(r"\b[A-Za-z][A-Za-z0-9&+]{2,}\b", folded)
-    if len(singles) >= 2:
-        return " ".join(singles[:8])
-    return singles[0] if singles else ""
+        name = max(matches, key=len).strip(" -–—")
+    else:
+        singles = re.findall(r"\b[A-Za-z][A-Za-z0-9&+]{2,}\b", folded)
+        if len(singles) >= 2:
+            name = " ".join(singles[:8])
+        else:
+            name = singles[0] if singles else ""
+    # «Cleanser 250 мл» після відрізання кирилиці лишає голе «250» і ламає скор.
+    vols = extract_volumes(query or "")
+    if name and vols and vols[0][0] > 0:
+        amount = str(int(vols[0][0])) if float(vols[0][0]).is_integer() else str(vols[0][0])
+        name = re.sub(rf"\s+{re.escape(amount)}$", "", name).strip()
+    return name
 
 
 def identity_query(query: str) -> str:
@@ -2196,70 +2215,53 @@ def all_article_codes(query: str) -> list[str]:
 
 
 def query_variants(query: str) -> list:
-    """Латинська назва, укр. назва, артикул, варіанти без дефісів / обʼєму."""
-    variants = []
+    """Спочатку точний ключ (форма без мл), потім укр. фраза, артикул, широка лінійка остання.
+
+    Широкий «бренд + лінійка» першим зупиняв пошук на чужих картках тієї ж серії.
+    """
     latin = latin_product_name(query)
     stripped = " ".join(
         token for token in (latin or query).split()
         if token.lower() not in QUERY_STOPWORDS
     )
-    stripped_no_vol = VOLUME_RE.sub("", stripped)
-    brand_only = ""
+    stripped_no_vol = re.sub(r"\s+", " ", VOLUME_RE.sub(" ", stripped)).strip()
     brand = extract_brand(query)
-    alias = ""
-    if brand:
-        brand_only = BRAND_ALIASES.get(brand, [brand])[0]
-        alias = brand_only
+    alias = BRAND_ALIASES.get(brand, [brand])[0] if brand else ""
     cyr = cyrillic_search_phrase(query)
-    cyr_brand = f"{alias} {cyr}".strip() if alias and cyr else ""
-    article_vars = []
+    cyr_brand = f"{alias} {cyr}".strip() if alias and cyr else (cyr or "")
+    article = ""
     feed_codes = _feed_model_codes(query)
-    for code in list(dict.fromkeys([*article_codes(query), *feed_codes])):
-        if alias:
-            article_vars.append(f"{alias} {code}")
-        article_vars.append(code)
-    # Спочатку точніші запити — менше зайвих HTTP-раундів.
-    seeds = (
-        query,
-        latin,
-        stripped,
-        stripped_no_vol,
-        VOLUME_RE.sub("", query),
-        brand_line_query(query),
-        *article_vars,
-        cyr_brand,
-        cyr,
-        brand_only,
-    )
-    for raw in seeds:
-        cleaned = re.sub(r"\s+", " ", raw or "").strip(" -–—")
-        if cleaned and cleaned not in variants:
-            variants.append(cleaned)
-        folded = fold_diacritics(cleaned)
-        if folded and folded != cleaned and folded not in variants:
-            variants.append(folded)
-        # Shopify / OpenCart часто індексують без дефісів: PHYTO-GOMMAGE → PHYTO GOMMAGE / PHYTOGOMMAGE
-        if cleaned and "-" in cleaned:
-            spaced = cleaned.replace("-", " ")
-            glued = re.sub(r"(?<=\w)-(?=\w)", "", cleaned)
-            for alt in (spaced, glued):
-                alt = re.sub(r"\s+", " ", alt).strip()
-                if alt and alt not in variants and len(alt.split()) <= 8:
-                    variants.append(alt)
-    # lowercase першим: Notino рідше віддає 403 на lower; інші магазини case-insensitive.
+    codes = list(dict.fromkeys([*article_codes(query), *feed_codes]))
+    if codes:
+        article = f"{alias} {codes[0]}".strip() if alias else codes[0]
+    line = brand_line_query(query)
+    specific = stripped_no_vol or latin or stripped
+    spaced = ""
+    if specific and "-" in specific:
+        spaced = re.sub(r"\s+", " ", specific.replace("-", " ")).strip()
+
     ordered: list[str] = []
-    for item in variants:
-        low = item.lower()
+
+    def _push(raw: str) -> None:
+        cleaned = re.sub(r"\s+", " ", (raw or "")).strip(" -–—")
+        if len(cleaned) < 3:
+            return
+        low = fold_diacritics(cleaned).lower()
+        # Склеєні «sesdermacvit» магазини не шукають і лише палять бюджет.
+        if low.replace(" ", "") == low and len(low) > 18:
+            return
         if low not in ordered:
             ordered.append(low)
-    # Довгий список (склеєні «olaplexml» і дубль регістру) гатить сайт,
-    # і дедлайн ріже решту магазинів як «не відповів».
-    cap = 4 if article_vars else 5
-    return ordered[:cap]
+
+    for raw in (specific, spaced, cyr_brand, article, line, stripped):
+        _push(raw)
+        if len(ordered) >= 5:
+            break
+    return ordered[:5]
 
 
 def brand_line_query(query: str) -> str:
-    """Бренд + назва лінійки («Sesderma C-Vit») — найширший запит, коли точний нічого не дав."""
+    """Бренд + 1–2 слова лінійки («Sesderma C-Vit», «Medik8 Crystal Retinal»)."""
     brand = extract_brand(query)
     drop = _brand_tokens(query)
     words = [
@@ -2270,7 +2272,19 @@ def brand_line_query(query: str) -> str:
     if not brand or not words:
         return ""
     alias = BRAND_ALIASES.get(brand, [brand])[0]
-    return f"{alias} {words[0]}"
+    picked: list[str] = []
+    for word in words:
+        token = normalize_text(word)
+        if token in DESCRIPTOR_TOKENS or token in GENERIC_FORM_TOKENS or token in MATCH_STOPWORDS:
+            if picked:
+                break
+            continue
+        picked.append(word)
+        if len(picked) >= 2:
+            break
+    if not picked:
+        picked = words[:1]
+    return f"{alias} {' '.join(picked)}"
 
 
 def _strong_listing_hit(query: str, item: dict, site: SiteConfig) -> bool:
@@ -2288,17 +2302,44 @@ def _strong_listing_hit(query: str, item: dict, site: SiteConfig) -> bool:
     return score >= site.min_similarity and brand_matches(query, title, url)
 
 
+def _listing_is_exact(query: str, item: dict, site: SiteConfig) -> bool:
+    """Картка вже той самий SKU: форма сумісна, обʼєм не суперечить, скор не нижче порога сайту."""
+    if not isinstance(item, dict):
+        return False
+    title = item.get("title") or ""
+    url = item.get("url") or ""
+    if not title or not brand_matches(query, title, url):
+        return False
+    if not kinds_compatible(query, title):
+        return False
+    if not volume_units_compatible(query, title, item):
+        return False
+    q_vols = extract_volumes(query)
+    t_vols = extract_volumes(title) or extract_volumes(url_volume_text(url))
+    same_volume = bool(q_vols and t_vols and volumes_equal(q_vols[0], t_vols[0]))
+    if q_vols and t_vols and not same_volume:
+        return False
+    product = {
+        "title": title,
+        "url": url,
+        "price": item.get("price"),
+        "options": item.get("options") or [],
+        "spf": item.get("spf"),
+        "volume_match": "exact" if same_volume else "unknown",
+    }
+    try:
+        score = candidate_score(query, product)
+    except Exception:
+        return False
+    return score >= float(site.min_similarity)
+
+
 def results_good_enough(site: SiteConfig, query: str, items: list) -> bool:
-    branded = 0
-    for item in items:
-        if _strong_listing_hit(query, item, site):
+    """Зупиняємо варіанти лише коли в видачі вже є точний товар, не «6 карток бренду»."""
+    for item in items or []:
+        if _listing_is_exact(query, item, site):
             return True
-        title = item.get("title") or "" if isinstance(item, dict) else ""
-        url = item.get("url") or "" if isinstance(item, dict) else ""
-        if brand_matches(query, title, url):
-            branded += 1
-    # Сторінка вже віддала картки бренду — далі перебирає скоринг, а не нові HTTP-запити.
-    return branded >= 6
+    return False
 
 
 def normalize_product_url(url: str) -> str:
@@ -3522,6 +3563,13 @@ def _normalize_volume_unit(unit: str) -> Optional[str]:
 def extract_volumes(text: str) -> list:
     found = []
     seen = set()
+
+    def _add(value: float, unit: str) -> None:
+        key = (value, unit)
+        if key not in seen:
+            seen.add(key)
+            found.append(key)
+
     for amount, unit in VOLUME_RE.findall(text or ""):
         try:
             value = float(amount.replace(",", "."))
@@ -3530,10 +3578,15 @@ def extract_volumes(text: str) -> list:
         norm = _normalize_volume_unit(unit)
         if not norm:
             continue
-        key = (value, norm)
-        if key not in seen:
-            seen.add(key)
-            found.append(key)
+        _add(value, norm)
+    # «1 л» / «0,5 літра» → мл, щоб збігалось з «1000 мл» / «500 мл» у фіда.
+    for amount in LITER_RE.findall(text or ""):
+        try:
+            value = float(amount.replace(",", "."))
+        except ValueError:
+            continue
+        if 0 < value <= 20:
+            _add(value * 1000, "ml")
     return found
 
 
@@ -4623,11 +4676,22 @@ def product_match_score(query: str, title: str, url: str = "") -> float:
     latin_score = _token_set_score(q_latin, t_latin, title=title, use_cyrillic_hints=True)
     cyr_score = _token_set_score(q_cyr, t_cyr, title=title, use_cyrillic_hints=False)
 
+    distinct_latin = [
+        token for token in q_latin
+        if len(token) >= 5 and token not in DESCRIPTOR_TOKENS and token not in GENERIC_FORM_TOKENS
+    ]
+    title_has_other_line = bool(distinct_latin) and any(
+        len(token) >= 5 and token not in DESCRIPTOR_TOKENS and token not in GENERIC_FORM_TOKENS
+        for token in t_latin
+    )
     if latin_score and cyr_score:
         # Обидві мови згодні — підсилюємо; інакше беремо сильнішу сторону.
         score = max(latin_score, cyr_score, 0.55 * latin_score + 0.45 * cyr_score)
     elif latin_score:
         score = latin_score
+    elif cyr_score and title_has_other_line and not latin_score:
+        # «Крем для волосся» збігся, але в картці інша латинська лінійка (Acumen ≠ Classic).
+        score = 0.0
     elif cyr_score:
         # Укр. назва в запиті збіглась із карткою (французької в магазині немає).
         score = max(cyr_score, 0.72 if cyr_score >= 0.55 else cyr_score)

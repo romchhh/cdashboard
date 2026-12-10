@@ -359,34 +359,52 @@
     });
   });
 
+  var pollHidden = document.hidden;
+  document.addEventListener('visibilitychange', function () {
+    pollHidden = document.hidden;
+    if (!pollHidden && btn && btn.disabled) {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(poll, 400);
+    }
+  });
+
   async function poll() {
-    var res = await fetch('/parser/api/report/status');
-    var st = await res.json();
-    if (st.state === 'running') {
-      var jobs = (st.jobs || []).filter(function (j) { return j.state === 'running'; });
-      jobs.forEach(function (j) {
-        var row = document.querySelector(
-          '#activeParserJobs [data-live-brand="' + String(j.brand || '').toLowerCase() + '"][data-live-lane="' + (j.lane || 'remote') + '"]'
-        );
-        var line = row ? row.querySelector('.js-live-progress') : null;
-        if (line) line.textContent = (j.current || 0) + ' / ' + (j.total || '—') + (j.product ? ' · ' + j.product : '');
-      });
-      var hintText = jobs.length
-        ? jobs.map(function (j) {
-            return (j.brand || 'каталог') + ' (' + (j.lane_label || j.lane || '') + ') ' + (j.current || 0) + '/' + (j.total || '—');
-          }).join(' · ')
-        : ((st.current || 0) + ' / ' + (st.total || '—') + (st.product ? ' · ' + st.product : ''));
-      hint.textContent = '· Йде збір: ' + hintText;
-      timer = setTimeout(poll, 1600);
+    if (pollHidden) {
+      timer = setTimeout(poll, 3000);
       return;
     }
-    btn.disabled = false;
-    if (st.state === 'done') {
-      hint.textContent = '· Звіт готовий · ' + (st.total || '') + ' SKU';
-      if (dl) dl.hidden = false;
-      setTimeout(function () { location.reload(); }, 1200);
-    } else if (st.state === 'error') {
-      hint.textContent = '· Помилка: ' + (st.error || '');
+    try {
+      var res = await fetch('/parser/api/report/status', { headers: { 'Accept': 'application/json' } });
+      if (!res.ok) { timer = setTimeout(poll, 2500); return; }
+      var st = await res.json();
+      if (st.state === 'running') {
+        var jobs = (st.jobs || []).filter(function (j) { return j.state === 'running'; });
+        jobs.forEach(function (j) {
+          var row = document.querySelector(
+            '#activeParserJobs [data-live-brand="' + String(j.brand || '').toLowerCase() + '"][data-live-lane="' + (j.lane || 'remote') + '"]'
+          );
+          var line = row ? row.querySelector('.js-live-progress') : null;
+          if (line) line.textContent = (j.current || 0) + ' / ' + (j.total || '—') + (j.product ? ' · ' + j.product : '');
+        });
+        var hintText = jobs.length
+          ? jobs.map(function (j) {
+              return (j.brand || 'каталог') + ' (' + (j.lane_label || j.lane || '') + ') ' + (j.current || 0) + '/' + (j.total || '—');
+            }).join(' · ')
+          : ((st.current || 0) + ' / ' + (st.total || '—') + (st.product ? ' · ' + st.product : ''));
+        hint.textContent = '· Йде збір: ' + hintText;
+        timer = setTimeout(poll, 2200);
+        return;
+      }
+      btn.disabled = false;
+      if (st.state === 'done') {
+        hint.textContent = '· Звіт готовий · ' + (st.total || '') + ' SKU';
+        if (dl) dl.hidden = false;
+        // Без hard reload — лише підсвітка готовності (статуси брендів оновляться при наступному відкритті).
+      } else if (st.state === 'error') {
+        hint.textContent = '· Помилка: ' + (st.error || '');
+      }
+    } catch (e) {
+      timer = setTimeout(poll, 3000);
     }
   }
   btn.addEventListener('click', async function () {

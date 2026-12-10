@@ -178,7 +178,7 @@ def test_advance_parser_rotation_skips_during_day(monkeypatch):
 
 
 def test_query_variants_stay_short_and_readable():
-    from cosmyparser.cosmy_parse import query_variants
+    from cosmyparser.cosmy_parse import extract_volumes, query_variants, volumes_equal
 
     variants = query_variants("Sesderma C-Vit")
     assert any("sesderma" in v and "vit" in v for v in variants)
@@ -188,3 +188,25 @@ def test_query_variants_stay_short_and_readable():
     variants = query_variants("MOROCCANOIL Moisture Repair")
     assert "moroccanoilmoisturerepair" not in variants
     assert len(variants) <= 6
+
+    long_q = (
+        "Academie PHYTO-GOMMAGE MARIN Рослинний пілінг з водоростями 50 мл 02261"
+    )
+    variants = query_variants(long_q)
+    assert variants
+    assert len(variants) <= 5
+    blob = " | ".join(variants)
+    assert "academie" in blob
+    assert "рослинний" in blob or "пілінг" in blob
+    assert "02261" in blob
+    # Форма йде попереду широкої лінійки, інакше пошук зупиняється на чужому SKU серії.
+    cleanser = query_variants("Holy Land Alpha Complex Cleanser 250 мл")
+    assert cleanser
+    assert "cleanser" in cleanser[0]
+    assert cleanser[0] != "holy land alpha complex"
+
+    grams = extract_volumes("маска 50 гр")
+    assert grams and grams[0] == (50.0, "g")
+    liter = extract_volumes("тонік 1 л")
+    ml = extract_volumes("тонік 1000 мл")
+    assert liter and ml and volumes_equal(liter[0], ml[0])

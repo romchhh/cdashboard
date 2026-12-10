@@ -63,7 +63,7 @@ _CATALOG_CACHE: dict[str, Any] = {"at": 0.0, "items": None}
 _STATS_CACHE: dict[str, Any] = {"at": 0.0, "index": None}
 _BRANDS_CACHE: dict[str, Any] = {"at": 0.0, "items": None}
 _LOG_COUNT_CACHE: dict[str, Any] = {"at": 0.0, "n": None}
-_READ_CACHE_TTL = 20.0
+_READ_CACHE_TTL = 45.0  # список брендів / KPI — рідше перераховувати (менше «глюків» UI)
 _ASYNC_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="parser-async")
 _JOB_FLUSH_INTERVAL = 0.6
 _LIVE_FLUSH_INTERVAL = 1.25
@@ -1639,14 +1639,11 @@ def list_brands() -> list[dict]:
         counts[brand] = counts.get(brand, 0) + 1
     report_index = _reports_stats_by_brand()
     status = load_brand_status()
-    if any((row.get("state") or "") in ("running", "error", "partial") for row in status.values()):
+    # Легкий reconcile залиплих running/error — без масового load_brand_report по всіх брендах
+    # (coverage sync робимо після job / у нічній ротації, інакше /parser/brands «глючить»).
+    if any((row.get("state") or "") in ("running", "error") for row in status.values()):
         _reconcile_brand_status(report_index, counts)
         status = load_brand_status()
-    try:
-        reconcile_all_coverage_statuses(force=False)
-        status = load_brand_status()
-    except Exception:
-        logger.exception("Failed to sync brand coverage on list_brands")
     disabled = disabled_brand_set()
     out = []
     for brand, total in sorted(counts.items(), key=lambda x: x[0].lower()):
@@ -2417,34 +2414,44 @@ def report_status_for_brand(brand: str | None) -> dict:
 
 
 def live_brand_snapshot(brand: str, known: set | None = None) -> dict:
-    """Статус + зібрані рядки для бренду. Незавершені рядки віддаємо знову, щоб дописати магазини."""
+    """Статус + зібрані рядки для бренду. Незавершені рядки віддаємо знову, щоб дописати магазини.
+
+    Коли парсинг не running — лише статус (без важкого load_brand_report), щоб poll не вішав UI.
+    """
     brand_l = (brand or "").strip().lower()
     status = report_status_for_brand(brand)
     rows: list[dict] = []
     sites: list[str] = []
-    try:
-        sites = site_names()
-    except Exception:
-        sites = []
+    state = (status.get("state") or "").strip()
 
-    lane = (status.get("lane") or "remote") if status.get("state") == "running" else None
-    disk_rows = _live_rows_from_disk(lane) if lane else []
-    if status.get("state") == "running" and disk_rows:
-        rows = [
-            r for r in disk_rows
-            if not (r.get("brand") or "").strip() or (r.get("brand") or "").strip().lower() == brand_l
-        ]
-    elif _LIVE_BRAND and _LIVE_BRAND.strip().lower() == brand_l and _LIVE_ROWS:
-        rows = list(_LIVE_ROWS.values())
-    else:
+    if state == "running":
+        try:
+            sites = site_names()
+        except Exception:
+            sites = []
+        lane = status.get("lane") or "remote"
+        disk_rows = _live_rows_from_disk(lane)
+        if disk_rows:
+            rows = [
+                r for r in disk_rows
+                if not (r.get("brand") or "").strip() or (r.get("brand") or "").strip().lower() == brand_l
+            ]
+        elif _LIVE_BRAND and _LIVE_BRAND.strip().lower() == brand_l and _LIVE_ROWS:
+            rows = list(_LIVE_ROWS.values())
+        if known:
+            rows = [r for r in rows if r.get("partial") or str(r.get("id")) not in known]
+        # Обмеження fan-out: UI не повинен парсити сотні рядків за один poll.
+        if len(rows) > 80:
+            partials = [r for r in rows if r.get("partial")]
+            rest = [r for r in rows if not r.get("partial")]
+            rows = (partials + rest)[:80]
+    elif state in ("done", "cancelled", "error") and known is not None and len(known) == 0:
+        # Перший запит після фінішу — можна підтягнути фінальні рядки один раз.
         report = load_brand_report(brand)
         if report and report.get("rows"):
-            rows = [_slim_live_row(r) for r in report["rows"]]
-            if not sites:
-                sites = list(report.get("sites") or [])
+            rows = [_slim_live_row(r) for r in report["rows"][:120]]
+            sites = list(report.get("sites") or [])
 
-    if known:
-        rows = [r for r in rows if r.get("partial") or str(r.get("id")) not in known]
     return {
         "status": status,
         "brand": brand,

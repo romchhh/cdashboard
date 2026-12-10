@@ -795,17 +795,59 @@
   var idleTries = 0;
   var lastEpoch = 0;
   var stagnantPolls = 0;
+  var pollTimer = null;
+  var pollAbort = null;
+  var renderTimer = null;
+  var pageHidden = document.hidden;
+
+  function scheduleRender() {
+    if (renderTimer) return;
+    renderTimer = setTimeout(function () {
+      renderTimer = null;
+      renderAll();
+    }, 120);
+  }
+
+  function unlockRunButtons() {
+    var btn = document.getElementById('brandRunBtn');
+    if (btn) { btn.disabled = false; btn.textContent = 'Запустити моніторинг'; }
+    var tail = document.getElementById('brandTailBtn');
+    if (tail) tail.disabled = false;
+    var catchBtn = document.getElementById('brandCatchupBtn');
+    if (catchBtn) catchBtn.disabled = false;
+    var stopForm = document.getElementById('brandStopForm');
+    if (stopForm) stopForm.hidden = true;
+  }
+
+  function knownParam() {
+    // Не роздуваємо URL тисячами id — лише останні / незавершені ключі.
+    var keys = Object.keys(seen);
+    if (keys.length > 120) keys = keys.slice(-120);
+    return keys.join(',');
+  }
+
+  function schedulePoll(ms) {
+    if (pollTimer) clearTimeout(pollTimer);
+    pollTimer = setTimeout(pollLive, ms);
+  }
+
   async function pollLive() {
     if (!slug) return;
+    if (pageHidden) { schedulePoll(2500); return; }
+    if (pollAbort) { try { pollAbort.abort(); } catch (e) {} }
+    pollAbort = (typeof AbortController !== 'undefined') ? new AbortController() : null;
     try {
-      var res = await fetch('/parser/api/brands/' + encodeURIComponent(slug) + '/live?known=' + encodeURIComponent(Object.keys(seen).join(',')), { headers: { 'Accept': 'application/json' } });
-      if (!res.ok) { setTimeout(pollLive, 1500); return; }
+      var res = await fetch(
+        '/parser/api/brands/' + encodeURIComponent(slug) + '/live?known=' + encodeURIComponent(knownParam()),
+        { headers: { 'Accept': 'application/json' }, signal: pollAbort ? pollAbort.signal : undefined }
+      );
+      if (!res.ok) { schedulePoll(1800); return; }
       var data = await res.json();
       var st = data.status || {};
       var errBox = document.getElementById('liveError');
       var changed = false;
       (data.rows || []).forEach(function (r) { if (applyRow(r)) changed = true; });
-      if (changed) renderAll();
+      if (changed) scheduleRender();
       var epoch = Number(st.updated_epoch || 0);
       if (epoch && epoch === lastEpoch) stagnantPolls += 1;
       else { stagnantPolls = 0; lastEpoch = epoch; }
@@ -813,70 +855,73 @@
         idleTries = 0;
         if (errBox) errBox.hidden = true;
         showLive(st);
-        // Адаптивний інтервал: швидше коли є оновлення, повільніше коли тиша.
-        var delay = changed ? 700 : (stagnantPolls > 4 ? 1600 : 1000);
-        setTimeout(pollLive, delay);
+        var delay = changed ? 900 : (stagnantPolls > 4 ? 2200 : 1400);
+        schedulePoll(delay);
         return;
       }
       if (st.state === 'cancelled') {
+        liveActive = false;
         hideLive();
-        var stopFormDone = document.getElementById('brandStopForm');
-        if (stopFormDone) stopFormDone.hidden = true;
+        unlockRunButtons();
         if (errBox) { errBox.hidden = false; errBox.className = 'parser-alert parser-alert--ok'; errBox.textContent = 'Парсинг зупинено.'; }
-        var stopBtn = document.getElementById('brandRunBtn');
-        if (stopBtn) { stopBtn.disabled = false; stopBtn.textContent = 'Запустити моніторинг'; }
-        var tailStop = document.getElementById('brandTailBtn');
-        if (tailStop) tailStop.disabled = false;
-        var catchStop = document.getElementById('brandCatchupBtn');
-        if (catchStop) catchStop.disabled = false;
-        setTimeout(function () { location.replace(location.pathname); }, 600);
+        scheduleRender();
         return;
       }
       if (st.state === 'error') {
         var msg = st.error || '';
-        // Короткий глітч «процес зупинився» під час старту — ще кілька спроб опитування.
         if ((msg.indexOf('Фоновий процес зупинився') !== -1 || msg.indexOf('одразу після старту') !== -1) && idleTries < 8) {
           idleTries += 1;
           showLive({ current: st.current || 0, total: st.total || 0, phase: 'starting', product: 'очікую воркер…' });
-          setTimeout(pollLive, 1100);
+          schedulePoll(1200);
           return;
         }
+        liveActive = false;
         hideLive();
         if (errBox) { errBox.hidden = false; errBox.textContent = 'Помилка парсингу: ' + (msg || 'невідома'); }
-        var btn = document.getElementById('brandRunBtn');
-        if (btn) { btn.disabled = false; btn.textContent = 'Запустити моніторинг'; }
-        var tailErr = document.getElementById('brandTailBtn');
-        if (tailErr) tailErr.disabled = false;
-        var catchErr = document.getElementById('brandCatchupBtn');
-        if (catchErr) catchErr.disabled = false;
+        unlockRunButtons();
         return;
       }
       if (st.state === 'done') {
+        liveActive = false;
         showLive({ current: st.current || st.total, total: st.total, product: 'готово', phase: 'done' });
         var title = document.getElementById('liveTitle');
         if (title) title.textContent = 'Готово';
-        setTimeout(function () { location.replace(location.pathname); }, 900);
+        // Без повного reload — лише фінальний рендер і розблокування кнопок.
+        setTimeout(function () {
+          hideLive();
+          unlockRunButtons();
+          scheduleRender();
+        }, 700);
         return;
       }
       if (idleTries < 10) {
         idleTries += 1;
         showLive({ current: 0, total: st.total || 0, phase: 'starting', product: 'очікую воркер…' });
-        setTimeout(pollLive, 1000);
+        schedulePoll(1200);
         return;
       }
       hideLive();
+      unlockRunButtons();
     } catch (e) {
-      setTimeout(pollLive, 2000);
+      if (e && e.name === 'AbortError') return;
+      schedulePoll(2200);
     }
   }
+
+  var initial = {{ report_status | tojson }};
+  var startNotice = {{ 'true' if notice == 'started' else 'false' }};
+  var liveActive = !!(initial && initial.state === 'running') || startNotice;
+
+  document.addEventListener('visibilitychange', function () {
+    pageHidden = document.hidden;
+    if (!pageHidden && liveActive) schedulePoll(400);
+  });
 
   if (location.search.indexOf('notice=started') !== -1) history.replaceState({}, '', location.pathname);
 
   renderAll();
 
-  var initial = {{ report_status | tojson }};
-  var startNotice = {{ 'true' if notice == 'started' else 'false' }};
-  if ((initial && initial.state === 'running') || startNotice) {
+  if (liveActive) {
     showLive(initial && initial.state === 'running' ? initial : { current: 0, total: 0, phase: 'starting', product: 'запуск…' });
     pollLive();
   }

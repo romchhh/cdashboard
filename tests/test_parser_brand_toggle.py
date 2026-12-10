@@ -109,8 +109,10 @@ def test_effective_brand_state_hides_stale_error(tmp_path, monkeypatch):
         lambda: [{"brand": "Academie"}, {"brand": "Academie"}, {"brand": "Academie"}],
     )
     row = next(b for b in ps.list_brands() if b["name"] == "Academie")
-    assert row["state"] == "done"
+    # Стара error не липне в UI: є новіший звіт → done (або partial, якщо ще хвіст SKU).
+    assert row["state"] in ("done", "partial")
     assert row.get("error") is None
+    assert row["state"] != "error"
 
 
 def test_report_roundtrip_keeps_shops(tmp_path, monkeypatch):
