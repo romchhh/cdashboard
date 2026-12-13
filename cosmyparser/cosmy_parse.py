@@ -4207,6 +4207,8 @@ def extract_product_from_page(url: str, query: str = "", preloaded: Optional[dic
         "spf": specs["spf"],
         "in_stock": in_stock,
     }
+    if not in_stock:
+        product["price_note"] = "немає в наявності"
     return finalize_product(product, query)
 
 
@@ -4924,6 +4926,8 @@ def _preloaded_product(item: dict, query: str) -> dict:
         query,
     )
     product["in_stock"] = item.get("in_stock", True)
+    if product["in_stock"] is False:
+        product["price_note"] = item.get("price_note") or "немає в наявності"
     return product
 
 
@@ -5213,8 +5217,11 @@ def _search_one_site_body(
             "near": _near_misses(by_match),
         }
     in_stock_items = [item for item in viable if item.get("in_stock", True)]
+    # Немає в наявності, але з ціною — теж лишаємо: статус out_of_stock + прапорець.
     merged = merge_site_matches(query, in_stock_items or viable)
     merged["in_stock"] = bool(in_stock_items)
+    if not merged["in_stock"]:
+        merged["price_note"] = merged.get("price_note") or "немає в наявності"
     merged["options"] = [serialize_option(opt) for opt in dedupe_options(merged.get("options") or [])]
     merged["alternatives"] = _near_misses([c for c in by_match if c.get("url") != merged.get("url")], 2)
     if valid_price(merged.get("price")) is None:

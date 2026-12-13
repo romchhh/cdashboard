@@ -527,6 +527,10 @@ def build_row(product: dict, payload: dict) -> dict:
     for item in results:
         status = classify(product, item, ref_vol)
         price = valid_price(item.get("price"))
+        in_stock = item.get("in_stock", True)
+        note = item.get("price_note")
+        if in_stock is False and not note:
+            note = "немає в наявності"
         shops[item["site"]] = {
             "status": status,
             "price": price,
@@ -534,8 +538,8 @@ def build_row(product: dict, payload: dict) -> dict:
             "url": item.get("url"),
             "volume": item.get("volume"),
             "match": round(item.get("match") or 0, 2),
-            "in_stock": item.get("in_stock", True),
-            "note": item.get("price_note"),
+            "in_stock": in_stock,
+            "note": note,
             "diff_pct": round((price - our) / our * 100, 1) if our and price else None,
             "alternatives": item.get("alternatives") or [],
         }

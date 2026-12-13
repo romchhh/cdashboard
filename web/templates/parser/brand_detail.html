@@ -349,10 +349,15 @@
       var info = (r.shops || {})[s];
       if (!info || info.price == null) return;
       var st = effectiveStatus(info, our);
-      if (st !== 'match') return;
+      // Ціну без наявності теж показуємо — з прапорцем «немає».
+      if (st !== 'match' && st !== 'out_of_stock') return;
       list.push({ site: s, info: info, st: st, price: Number(info.price) });
     });
-    list.sort(function (a, b) { return a.price - b.price; });
+    list.sort(function (a, b) {
+      var ao = a.st === 'match' ? 0 : 1, bo = b.st === 'match' ? 0 : 1;
+      if (ao !== bo) return ao - bo;
+      return a.price - b.price;
+    });
     if (!list.length) {
       var hint = 'немає бренду в магазинах';
       if (r.unfinished) hint = 'ще не парсилось';
@@ -365,7 +370,8 @@
     var chips = list.map(function (x) {
       var info = x.info, st = x.st, price = x.price;
       var keptAt = info.parsed_at ? String(info.parsed_at).slice(0, 10) : '';
-      var tip = esc((info.title || x.site) + (info.note ? ' · ' + info.note : '') + (info.match != null ? ' · збіг ' + Math.round(info.match * 100) + '%' : '') + ' · ' + (STATUS_LABEL[st] || st) + (keptAt ? ' · з парсингу ' + keptAt : ''));
+      var oosNote = st === 'out_of_stock' ? (info.note || 'немає в наявності') : '';
+      var tip = esc((info.title || x.site) + (oosNote ? ' · ' + oosNote : (info.note ? ' · ' + info.note : '')) + (info.match != null ? ' · збіг ' + Math.round(info.match * 100) + '%' : '') + ' · ' + (STATUS_LABEL[st] || st) + (keptAt ? ' · з парсингу ' + keptAt : ''));
       var cls = 'pmx-cchip pmx-cchip--' + (st === 'match' ? 'match' : (st === 'low_match' ? 'low' : (st === 'other_volume' ? 'vol' : (st === 'out_of_stock' ? 'oos' : 'odd'))));
       var isMin = st === 'match' && an.min != null && price === an.min && an.found > 1;
       var dp = our ? (price - our) / our * 100 : (info.diff_pct != null && st === 'match' ? Number(info.diff_pct) : null);
@@ -479,11 +485,12 @@
           ? 'відсіяно: ціна поза ±65% від нашої'
           : 'відсіяно: слабкий score збігу');
       }
-      if (!pendingDead && i.note) small.push(esc(i.note));
+      if (st === 'out_of_stock') small.push(esc(i.note || 'немає в наявності'));
+      else if (!pendingDead && i.note) small.push(esc(i.note));
       if (i.parsed_at) small.push('з парсингу ' + esc(String(i.parsed_at).slice(0, 10)));
       if (i.volume) small.push('обʼєм ' + esc(i.volume));
       if (near.length) small.push('схожі: ' + near.join(' · '));
-      if (!pendingDead && i.title && i.reason && st !== 'match') small.push(esc(i.reason));
+      if (!pendingDead && i.title && i.reason && st !== 'match' && st !== 'out_of_stock') small.push(esc(i.reason));
       var m = i.match != null ? Math.round(i.match * 100) : null;
       var confColor = m == null ? '#cbd5e1' : (m >= 80 ? '#22c55e' : (m >= 60 ? '#f59e0b' : '#ef4444'));
       var dp = i.diff_pct != null && st === 'match' ? ' <span style="font-size:.66rem;color:#64748b">' + fmtPct(i.diff_pct, 0) + '</span>' : '';
