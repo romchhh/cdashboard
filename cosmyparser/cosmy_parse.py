@@ -1274,10 +1274,18 @@ SITES = [
     ),
 ]
 
+# Жорсткі маркери «немає» — можна шукати по всій сторінці.
 OUT_OF_STOCK_MARKERS = (
     "немає в наявності", "нет в наличии", "закінчився", "закончился",
-    "очікується", "ожидается", "під замовлення", "под заказ", "out of stock",
+    "очікується", "ожидается", "out of stock",
     "повідомити про наявність", "сообщить о наличии",
+)
+# «Під замовлення» часто стоїть у сусідніх картках/інших обʼємах — лише в блоці наявності цього SKU.
+SOFT_OUT_OF_STOCK_MARKERS = (
+    "під замовлення", "под заказ", "на замовлення", "на заказ",
+)
+IN_STOCK_MARKERS = (
+    "є в наявності", "есть в наличии", "в наявності", "в наличии", "in stock",
 )
 
 
@@ -2625,21 +2633,128 @@ def _card_image(site: SiteConfig, card) -> Optional[str]:
     return None
 
 
+def _schema_in_stock(soup) -> Optional[bool]:
+    """True/False з JSON-LD / microdata, None якщо немає сигналу."""
+    if soup is None:
+        return None
+
+    def from_avail(raw: str) -> Optional[bool]:
+        text = (raw or "").lower()
+        if not text:
+            return None
+        if "outofstock" in text or "soldout" in text or "discontinued" in text:
+            return False
+        if "instock" in text or "limitedavailability" in text or "onlineonly" in text:
+            return True
+        if "preorder" in text or "pre_order" in text or "backorder" in text:
+            return False
+        return None
+
+    for script in soup.find_all("script", type="application/ld+json"):
+        raw = script.string or script.get_text() or ""
+        try:
+            data = json.loads(raw)
+        except Exception:
+            continue
+        stack = [data]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, dict):
+                avail = node.get("availability")
+                if avail is not None:
+                    verdict = from_avail(str(avail))
+                    if verdict is not None:
+                        return verdict
+                stack.extend(node.values())
+            elif isinstance(node, list):
+                stack.extend(node)
+
+    for node in soup.select("[itemprop=availability]"):
+        verdict = from_avail(
+            " ".join(
+                filter(
+                    None,
+                    [
+                        node.get("content") or "",
+                        node.get("href") or "",
+                        node.get_text(" ", strip=True),
+                    ],
+                )
+            )
+        )
+        if verdict is not None:
+            return verdict
+    return None
+
+
+def _primary_stock_text(soup) -> str:
+    """Текст блоку наявності саме цього товару (не сусідніх карток)."""
+    if soup is None:
+        return ""
+    chunks: list[str] = []
+    selectors = (
+        ".product-avail",
+        ".autocalc_stock",
+        ".product-stock",
+        "#stock",
+        ".stock-status",
+        ".availability",
+        "[data-stock-status]",
+        ".product-info .stock",
+        "#product .stock",
+    )
+    for sel in selectors:
+        for el in soup.select(sel)[:4]:
+            # data-атрибут опції цього SKU
+            data = (el.get("data-stock-status") or "").strip()
+            text = (el.get_text(" ", strip=True) or "").strip()
+            piece = f"{data} {text}".strip()
+            if piece:
+                chunks.append(piece)
+            if len(chunks) >= 6:
+                break
+        if len(chunks) >= 6:
+            break
+    return " ".join(chunks).lower()
+
+
 def _soup_out_of_stock(soup) -> bool:
-    """Сторінка товару позначена як відсутня в наявності."""
+    """Сторінка товару позначена як відсутня в наявності.
+
+    Не скануємо всю сторінку на «під замовлення» — у related/інших обʼємах
+    це дає хибне «немає», коли сам SKU «є в наявності» (Profistyle тощо).
+    """
     if soup is None:
         return False
+    schema = _schema_in_stock(soup)
+    if schema is not None:
+        return not schema
+
+    stock = _primary_stock_text(soup)
+    if stock:
+        if any(marker in stock for marker in IN_STOCK_MARKERS):
+            return False
+        if any(marker in stock for marker in OUT_OF_STOCK_MARKERS):
+            return True
+        if any(marker in stock for marker in SOFT_OUT_OF_STOCK_MARKERS):
+            return True
+
     body = soup.find("body")
     classes = " ".join((body.get("class") or []) if body else []).lower()
     if CARD_OOS_CLASS_RE.search(classes):
         return True
+    # По всій сторінці — лише жорсткі маркери, без «під замовлення».
     text = soup.get_text(" ", strip=True).lower()
     return any(marker in text for marker in OUT_OF_STOCK_MARKERS)
 
 
 def _card_out_of_stock(card) -> bool:
     card_text = card.get_text(" ", strip=True).lower()
+    if any(marker in card_text for marker in IN_STOCK_MARKERS):
+        return False
     if any(marker in card_text for marker in OUT_OF_STOCK_MARKERS):
+        return True
+    if any(marker in card_text for marker in SOFT_OUT_OF_STOCK_MARKERS):
         return True
     for el in card.find_all(True):
         classes = " ".join(el.get("class") or [])
