@@ -216,6 +216,7 @@ BRAND_ALIASES = {
     "christina": ["christina", "кристіна", "кристина", "христина"],
     "gigi": ["gigi", "gigi cosmetic", "джіджі", "джиджи"],
     "holyland": ["holy land", "holyland", "холі ленд", "холиленд"],
+    "americancrew": ["american crew", "americancrew", "american-crew", "американ крю", "американcrew"],
 }
 # Якщо в назві конкурента є ознака з групи, а в запиті немає жодного слова з цієї ж групи —
 # це інший товар лінійки (крем для очей замість крему для обличчя, пробник, набір тощо).
@@ -372,6 +373,11 @@ class SiteConfig:
     # JoomShopping (Estetshop): GET ?search= не дає видачі — лише POST /search/result.
     search_post_url: str = ""
     search_post_form: dict = field(default_factory=dict)
+    # Слабкий пошук: спочатку наявність URL у sitemap, потім фетч PDP.
+    sitemap_urls: list = field(default_factory=list)
+    sitemap_prefer: bool = False
+    # Якщо задано — лишаємо лише loc з цим фрагментом шляху (/products/, /product/, …).
+    sitemap_path_contains: str = ""
 
 
 SITES = [
@@ -384,6 +390,9 @@ SITES = [
         ],
         result_link_selector="a[href*='/products/']",
         result_href_contains="/products/",
+        sitemap_urls=["https://lullaby.ua/sitemap-products.xml"],
+        sitemap_prefer=True,
+        sitemap_path_contains="/products/",
     ),
     SiteConfig(
         name="Fabo",
@@ -391,6 +400,9 @@ SITES = [
         search_url_patterns=["https://fabo.ua/search/?q={q}"],
         result_link_selector="a[href*='/product/']",
         result_href_contains="/product/",
+        sitemap_urls=["https://fabo.ua/sitemap.xml"],
+        sitemap_prefer=True,
+        sitemap_path_contains="/product/",
     ),
     SiteConfig(
         name="AS Laboratory",
@@ -788,6 +800,7 @@ SITES = [
         card_price=".products__item-price, .price",
         card_link=".products__item-name a, a.products__sgallery-link",
         card_image="img",
+        sitemap_urls=["https://eos.kiev.ua/sitemap-shop.xml"],
     ),
     SiteConfig(
         name="Clarity UA",
@@ -846,6 +859,7 @@ SITES = [
         card_price="p.item-price, .item-price",
         card_link="a.item-v1-link",
         card_image="img.item-photo-img, img",
+        sitemap_urls=["https://moonali.com.ua/sitemap_ua.xml"],
     ),
     SiteConfig(
         name="Bonvivant",
@@ -954,6 +968,7 @@ SITES = [
         card_price=".price, .product-price",
         card_link=".title a",
         card_image="img",
+        sitemap_urls=["https://japan-shampoo.com.ua/sitemap-site.xml"],
     ),
     SiteConfig(
         name="Krem UA",
@@ -1075,6 +1090,7 @@ SITES = [
         card_price=".lux-div-price, .price, span.price",
         card_link="a[href*='/ua/']",
         card_image="img",
+        sitemap_urls=["https://luxmarafet.com/sitemap-shop.xml"],
     ),
     # SPA / захист: додаємо з типовими URL — увімкнути після перевірки на VPS
     SiteConfig(
@@ -1116,6 +1132,11 @@ SITES = [
         card_price=".price",
         card_link="a[href]",
         card_image="img",
+        sitemap_urls=[
+            "https://hitomi.com.ua/wp-sitemap-posts-product-1.xml",
+            "https://hitomi.com.ua/wp-sitemap-posts-product-2.xml",
+        ],
+        sitemap_path_contains="/product/",
     ),
     SiteConfig(
         name="Profline",
@@ -1152,6 +1173,7 @@ SITES = [
         card_price=".catalogCard-price",
         card_link=".catalogCard-title a",
         card_image="img.catalogCard-img, img",
+        sitemap_urls=["https://vbeauty.com.ua/sitemap.xml"],
     ),
     SiteConfig(
         name="Bye Shop",
@@ -1274,19 +1296,56 @@ SITES = [
     ),
 ]
 
-# Жорсткі маркери «немає» — можна шукати по всій сторінці.
+# Жорсткі маркери «немає» — по всій сторінці (без кнопок «повідомити»: вони бувають і на in-stock).
 OUT_OF_STOCK_MARKERS = (
-    "немає в наявності", "нет в наличии", "закінчився", "закончился",
-    "очікується", "ожидается", "out of stock",
-    "повідомити про наявність", "сообщить о наличии",
+    "немає в наявності", "немає у наявності", "нет в наличии",
+    "закінчився", "закончился", "очікується поставка", "ожидается поставка",
+    "out of stock", "sold out", "temporarily unavailable",
 )
-# «Під замовлення» часто стоїть у сусідніх картках/інших обʼємах — лише в блоці наявності цього SKU.
+# «Під замовлення» / notify — лише в блоці наявності або як CTA замість купівлі.
 SOFT_OUT_OF_STOCK_MARKERS = (
     "під замовлення", "под заказ", "на замовлення", "на заказ",
+    "очікується", "ожидается",
 )
 IN_STOCK_MARKERS = (
-    "є в наявності", "есть в наличии", "в наявності", "в наличии", "in stock",
+    "є в наявності", "есть в наличии", "в наявності", "в наличии",
+    "in stock", "available for sale",
 )
+NOTIFY_WHEN_AVAILABLE_RE = re.compile(
+    r"повідомити[, ]*(?:про\s+наявність|коли\s+з['ʼ]?явит)|"
+    r"сообщить[, ]*(?:о\s+наличии|когда\s+появит)|"
+    r"уведомить\s+о\s+поступлен|"
+    r"notify\s+(?:me\s+)?when\s+available|email\s+(?:me\s+)?when\s+available|"
+    r"waitlist|join\s+the\s+waitlist",
+    re.I,
+)
+BUY_CTA_RE = re.compile(
+    # Без загального «Оформити замовлення» з шапки — воно є й на OOS (VBeauty).
+    r"купити|купить|в\s+кошик|до\s+кошик|в\s+корзин|додати\s+в\s+кошик|"
+    r"add\s+to\s+cart|buy\s+now|добавить\s+в\s+корзин",
+    re.I,
+)
+STOCK_BLOCK_SELECTORS = (
+    ".product-avail",
+    ".autocalc_stock",
+    ".product-stock",
+    "#stock",
+    ".stock-status",
+    ".count-status",
+    ".availability",
+    ".product-header__availability",
+    "[data-stock-status]",
+    ".product-info .stock",
+    "#product .stock",
+    ".product-availability",
+    ".availability-status",
+)
+HIDDEN_CLASS_RE = re.compile(r"(?:^|[\s_-])(?:hidden|d-none|hide|invisible)(?:$|[\s_-])", re.I)
+OOS_CLASS_RE = re.compile(
+    r"out-?of-?stock|sold-?out|--out-of-stock|availability--o|is-unavailable|product-unavailable",
+    re.I,
+)
+IN_STOCK_CLASS_RE = re.compile(r"(?:^|[\s_-])(?:in-?stock|is-available|availability--in)(?:$|[\s_-])", re.I)
 
 
 def fetch(url: str, debug: bool = False, extra_headers: Optional[dict] = None) -> Optional[BeautifulSoup]:
@@ -2687,48 +2746,139 @@ def _schema_in_stock(soup) -> Optional[bool]:
     return None
 
 
+def _stock_element_visible(el) -> bool:
+    classes = " ".join(el.get("class") or [])
+    if HIDDEN_CLASS_RE.search(classes):
+        return False
+    style = (el.get("style") or "").lower().replace(" ", "")
+    if "display:none" in style or "visibility:hidden" in style:
+        return False
+    return True
+
+
+def _meta_product_in_stock(soup) -> Optional[bool]:
+    """OpenGraph / meta product:availability (VBeauty: content=oos)."""
+    if soup is None:
+        return None
+    for meta in soup.select(
+        'meta[property="product:availability"], meta[name="product:availability"]'
+    ):
+        content = (meta.get("content") or "").strip().lower()
+        if not content:
+            continue
+        if content in {"oos", "out of stock", "outofstock", "sold out", "unavailable"}:
+            return False
+        if content in {"in stock", "instock", "available", "in_stock"}:
+            return True
+    return None
+
+
+def _primary_stock_nodes(soup) -> list:
+    if soup is None:
+        return []
+    nodes = []
+    seen = set()
+    for sel in STOCK_BLOCK_SELECTORS:
+        for el in soup.select(sel)[:6]:
+            if id(el) in seen or not _stock_element_visible(el):
+                continue
+            seen.add(id(el))
+            nodes.append(el)
+            if len(nodes) >= 8:
+                return nodes
+    return nodes
+
+
 def _primary_stock_text(soup) -> str:
     """Текст блоку наявності саме цього товару (не сусідніх карток)."""
-    if soup is None:
-        return ""
     chunks: list[str] = []
-    selectors = (
-        ".product-avail",
-        ".autocalc_stock",
-        ".product-stock",
-        "#stock",
-        ".stock-status",
-        ".availability",
-        "[data-stock-status]",
-        ".product-info .stock",
-        "#product .stock",
-    )
-    for sel in selectors:
-        for el in soup.select(sel)[:4]:
-            # data-атрибут опції цього SKU
-            data = (el.get("data-stock-status") or "").strip()
-            text = (el.get_text(" ", strip=True) or "").strip()
-            piece = f"{data} {text}".strip()
-            if piece:
-                chunks.append(piece)
-            if len(chunks) >= 6:
-                break
-        if len(chunks) >= 6:
-            break
+    for el in _primary_stock_nodes(soup):
+        data = (el.get("data-stock-status") or "").strip()
+        text = (el.get_text(" ", strip=True) or "").strip()
+        piece = f"{data} {text}".strip()
+        if piece:
+            chunks.append(piece)
     return " ".join(chunks).lower()
+
+
+def _primary_stock_class_signal(soup) -> Optional[bool]:
+    """True=in stock, False=OOS за CSS-класом видимого блоку наявності."""
+    for el in _primary_stock_nodes(soup):
+        classes = " ".join(el.get("class") or [])
+        if OOS_CLASS_RE.search(classes):
+            return False
+        if IN_STOCK_CLASS_RE.search(classes):
+            return True
+    return None
+
+
+def _page_has_buy_cta(soup) -> bool:
+    if soup is None:
+        return False
+    for el in soup.select(
+        "button, a.btn, a.button, input[type=submit], #button-cart, "
+        ".btn-buy, .add-to-cart, [name=add], [class*='buy'], [class*='cart']"
+    ):
+        if not _stock_element_visible(el):
+            continue
+        text = " ".join(
+            filter(
+                None,
+                [
+                    el.get_text(" ", strip=True),
+                    el.get("value") or "",
+                    el.get("title") or "",
+                    el.get("aria-label") or "",
+                ],
+            )
+        )
+        if BUY_CTA_RE.search(text):
+            return True
+    return False
+
+
+def _page_has_notify_when_available(soup) -> bool:
+    """Кнопка «Повідомити…» замість купівлі = немає в наявності.
+
+    На Fabo «Повідомити про наявність» може бути й на in-stock (інші SKU/віджет) —
+    тому вимагаємо відсутність видимої кнопки купівлі.
+    """
+    if soup is None:
+        return False
+    notify = False
+    for el in soup.select(
+        "a, button, .btn, .button, [class*='notify'], [class*='availability'], .btn-content"
+    ):
+        if not _stock_element_visible(el):
+            continue
+        text = el.get_text(" ", strip=True) or ""
+        if NOTIFY_WHEN_AVAILABLE_RE.search(text):
+            notify = True
+            break
+    if not notify:
+        return False
+    return not _page_has_buy_cta(soup)
 
 
 def _soup_out_of_stock(soup) -> bool:
     """Сторінка товару позначена як відсутня в наявності.
 
-    Не скануємо всю сторінку на «під замовлення» — у related/інших обʼємах
-    це дає хибне «немає», коли сам SKU «є в наявності» (Profistyle тощо).
+    Порядок: schema → meta → CSS блоку → текст блоку → notify CTA → жорсткі маркери.
+    Не скануємо всю сторінку на «під замовлення» / «повідомити» без контексту.
     """
     if soup is None:
         return False
     schema = _schema_in_stock(soup)
     if schema is not None:
         return not schema
+
+    meta = _meta_product_in_stock(soup)
+    if meta is not None:
+        return not meta
+
+    class_signal = _primary_stock_class_signal(soup)
+    if class_signal is not None:
+        return not class_signal
 
     stock = _primary_stock_text(soup)
     if stock:
@@ -2738,13 +2888,22 @@ def _soup_out_of_stock(soup) -> bool:
             return True
         if any(marker in stock for marker in SOFT_OUT_OF_STOCK_MARKERS):
             return True
+        if NOTIFY_WHEN_AVAILABLE_RE.search(stock):
+            return True
+
+    if _page_has_notify_when_available(soup):
+        return True
 
     body = soup.find("body")
     classes = " ".join((body.get("class") or []) if body else []).lower()
     if CARD_OOS_CLASS_RE.search(classes):
         return True
-    # По всій сторінці — лише жорсткі маркери, без «під замовлення».
+    # По всій сторінці — лише жорсткі маркери; hidden «Немає…» у DOM ігноруємо через
+    # те, що schema/meta/блок уже перевірені вище.
     text = soup.get_text(" ", strip=True).lower()
+    # Якщо явно видно «є в наявності» біля товару — не ріжемо по випадковому маркеру в футері.
+    if any(marker in stock for marker in IN_STOCK_MARKERS):
+        return False
     return any(marker in text for marker in OUT_OF_STOCK_MARKERS)
 
 
@@ -2986,7 +3145,7 @@ def parse_single_product_page(site: SiteConfig, soup, fallback_url: str = "") ->
         "price": price,
         "url": url,
         "image": image,
-        "in_stock": not any(m in soup.get_text(" ", strip=True).lower() for m in OUT_OF_STOCK_MARKERS),
+        "in_stock": not _soup_out_of_stock(soup),
         "preloaded": True,
     }
 
@@ -3299,11 +3458,329 @@ def clear_http_memory_cache() -> None:
     clear_http_cache()
 
 
+def clear_sitemap_cache() -> None:
+    with _SITEMAP_LOCK:
+        _SITEMAP_CACHE.clear()
+
+
 def clear_brand_presence_cache() -> None:
     """Повне очищення на старт/фін catalog job."""
     clear_presence_cache()
     clear_listing_cache()
+    clear_sitemap_cache()
     clear_scrape_runtime_caches()
+
+
+_SITEMAP_CACHE: dict = {}
+_SITEMAP_LOCK = threading.Lock()
+SITEMAP_TTL = 6 * 3600.0
+SITEMAP_MAX_MAPS = 28
+_SITEMAP_NON_PRODUCT_RE = re.compile(
+    r"/(?:category|categories|katalog|catalog|catalogue|brand|brands|collection|collections|"
+    r"blog|page|pages|news|info|contact|cart|checkout|account|search|tag|tags|filter|"
+    r"promotions?|akcii|sale/?$|novinki)/|"
+    r"/(?:ua|ru|uk)/?$|/sitemap|/feed(?:/|$)",
+    re.I,
+)
+_SITEMAP_MAP_HINT_RE = re.compile(
+    r"(?:product|shop|catalog|catalogue|site|posts-product)",
+    re.I,
+)
+
+
+def _sitemap_loc_urls(xml_text: str) -> list[str]:
+    locs = re.findall(r"<loc>\s*([^<\s]+)\s*</loc>", xml_text or "", flags=re.I)
+    return [u.replace("&amp;", "&").strip() for u in locs if u.strip()]
+
+
+def _looks_like_sitemap_index(xml_text: str, locs: list[str]) -> bool:
+    head = (xml_text or "")[:800].lower()
+    if "<sitemapindex" in head:
+        return True
+    sample = locs[:8]
+    if sample and sum(1 for u in sample if u.lower().endswith(".xml") or ".xml.gz" in u.lower()) >= max(1, len(sample) // 2):
+        return True
+    return False
+
+
+def _is_sitemap_product_url(url: str, site: SiteConfig) -> bool:
+    path = urlparse(url).path or ""
+    if site.sitemap_path_contains and site.sitemap_path_contains not in path:
+        return False
+    if _SITEMAP_NON_PRODUCT_RE.search(path):
+        return False
+    if re.search(
+        r"/(?:sklad|sostav|composition|reviews?|comments?|otzyvy?|harakteristik\w*|characteristics?)(?:/|$)",
+        path,
+        flags=re.I,
+    ):
+        return False
+    clean = path.rstrip("/")
+    if not clean or clean in ("/ua", "/ru", "/uk"):
+        return False
+    slug = clean.split("/")[-1]
+    if len(slug) < 5 and not site.sitemap_path_contains:
+        return False
+    host = (urlparse(site.base_url).netloc or "").lower()
+    if "vbeauty" in host and not path.lower().endswith(".html"):
+        return False
+    # japan-shampoo: UA без /ru/ префікса
+    if "japan-shampoo" in host and re.search(r"(?:^|/)ru(?:/|$)", path, flags=re.I):
+        return False
+    if any(h in host for h in ("eos.kiev", "luxmarafet")):
+        if path.count("/") < 2:
+            return False
+    return True
+
+
+def _fetch_sitemap_product_urls(site: SiteConfig) -> Optional[list[str]]:
+    """Завантажує sitemap (і вкладені індекси). None — нічого не вдалося скачати."""
+    seeds = list(site.sitemap_urls or [])
+    if not seeds:
+        return []
+    queue = list(seeds)
+    seen_maps: set[str] = set()
+    product_urls: list[str] = []
+    fetched_any = False
+    while queue and len(seen_maps) < SITEMAP_MAX_MAPS:
+        map_url = queue.pop(0)
+        if map_url in seen_maps:
+            continue
+        seen_maps.add(map_url)
+        text = fetch_text(
+            map_url,
+            extra_headers={"Accept": "application/xml,text/xml,*/*;q=0.8"},
+        )
+        if not text:
+            continue
+        fetched_any = True
+        locs = _sitemap_loc_urls(text)
+        if _looks_like_sitemap_index(text, locs):
+            preferred, rest = [], []
+            for loc in locs:
+                if loc in seen_maps:
+                    continue
+                (preferred if _SITEMAP_MAP_HINT_RE.search(loc) else rest).append(loc)
+            queue = preferred + queue + rest
+            continue
+        for loc in locs:
+            if _is_sitemap_product_url(loc, site):
+                product_urls.append(loc)
+    if not fetched_any:
+        return None
+    # унікальні, порядок збережений
+    out, seen = [], set()
+    for url in product_urls:
+        if url in seen:
+            continue
+        seen.add(url)
+        out.append(url)
+    return out
+
+
+def load_site_sitemap_urls(site: SiteConfig) -> Optional[list[str]]:
+    if not site.sitemap_urls:
+        return []
+    key = site.name
+    now = time.time()
+    with _SITEMAP_LOCK:
+        hit = _SITEMAP_CACHE.get(key)
+        if hit and now - hit[0] < SITEMAP_TTL:
+            return hit[1]
+    urls = _fetch_sitemap_product_urls(site)
+    if urls is not None:
+        with _SITEMAP_LOCK:
+            _SITEMAP_CACHE[key] = (now, urls)
+    return urls
+
+
+# Окремі шматки бренду, які самі по собі ловлять чужі товари (oil→Davroe, derma→Dermalogica).
+_SITEMAP_WEAK_BRAND_PARTS = frozenset({
+    "oil", "derma", "ses", "land", "holy", "de", "la", "le", "les", "the", "of", "and",
+    "cream", "beauty", "pro", "lab", "labs", "skin", "hair", "care", "cosmetic", "cosmetics",
+    "ua", "ru", "uk", "asb", "beaute", "scientifique", "american", "crew",
+})
+_SITEMAP_KIT_RE = re.compile(r"(?:^|[\s/_-])(?:kit|nabir|nabor|set|duo|trio|tester)(?:$|[\s/_-])", re.I)
+SITEMAP_MIN_SCORE = 0.42
+
+
+def _sitemap_brand_patterns(query: str) -> list[tuple[str, tuple[str, ...]]]:
+    """(compact, parts): збіг якщо compact у slug АБО всі parts присутні (для multi-word брендів)."""
+    brand = extract_brand(query)
+    if not brand:
+        return []
+    patterns: list[tuple[str, tuple[str, ...]]] = []
+    seen: set[str] = set()
+    aliases = list(dict.fromkeys([*BRAND_ALIASES.get(brand, []), brand]))
+    for alias in aliases:
+        norm = normalize_text(fold_diacritics(alias or ""))
+        if not norm:
+            continue
+        compact = norm.replace(" ", "")
+        if len(compact) < 4 or compact in seen:
+            continue
+        parts = tuple(
+            t for t in norm.split()
+            if len(t) >= 3 and t not in _SITEMAP_WEAK_BRAND_PARTS and t not in QUERY_STOPWORDS
+        )
+        # Слабкі частини бренду (holy/land, moroccan/oil) — лише склеєний alias.
+        use_parts = parts if len(parts) >= 2 else ()
+        seen.add(compact)
+        patterns.append((compact, use_parts))
+    return patterns
+
+
+def _sitemap_name_tokens(query: str, brand_compacts: set[str]) -> set[str]:
+    name_tokens: set[str] = set()
+    latin = latin_product_name(query) or ""
+    for token in normalize_text(fold_diacritics(latin)).split():
+        if len(token) < 3 or token in QUERY_STOPWORDS or token in GENERIC_BRANDS:
+            continue
+        if token in brand_compacts or any(token in c and len(token) >= 4 for c in brand_compacts):
+            continue
+        name_tokens.add(token)
+    for code in article_codes(query):
+        if code:
+            name_tokens.add(code.lower())
+    return name_tokens
+
+
+def _sitemap_line_tokens(name_tokens: set[str]) -> set[str]:
+    """Токени лінійки/моделі (не форма cream/serum і не marketing)."""
+    return {
+        t for t in name_tokens
+        if len(t) >= 4
+        and t not in DESCRIPTOR_TOKENS
+        and t not in GENERIC_FORM_TOKENS
+        and t not in MATCH_STOPWORDS
+    }
+
+
+def _sitemap_url_tokens(url: str) -> tuple[set[str], str, str]:
+    path = urlparse(url).path or ""
+    vol_slug = url_volume_text(url)
+    # Порядок слів зі шляху важливий: compact «americancrew» має лишатись підряд.
+    slug_blob = normalize_text(
+        fold_diacritics(f"{path.replace('-', ' ').replace('_', ' ').replace('/', ' ')} {vol_slug}")
+    )
+    tokens = {t for t in slug_blob.split() if len(t) >= 2}
+    joined = slug_blob.replace(" ", "")
+    return tokens, joined, vol_slug
+
+
+def _sitemap_url_has_brand(url: str, patterns: list[tuple[str, tuple[str, ...]]]) -> bool:
+    if not patterns:
+        return False
+    tokens, joined, _ = _sitemap_url_tokens(url)
+    for compact, parts in patterns:
+        if compact in joined:
+            return True
+        if parts and all(p in tokens or p in joined for p in parts):
+            return True
+    return False
+
+
+def _sitemap_dedupe_key(url: str) -> str:
+    path = (urlparse(url).path or "").lower().rstrip("/")
+    path = re.sub(r"^/(?:ua|ru|uk)(?=/)", "", path)
+    return path
+
+
+def _sitemap_score_url(query: str, url: str, name_tokens: set[str], line_tokens: set[str]) -> float:
+    tokens, joined, vol_slug = _sitemap_url_tokens(url)
+    slug_title = f"{slug_text(url)} {vol_slug}".strip()
+    if not kinds_compatible(query, slug_title):
+        return 0.0
+    if name_tokens:
+        covered = sum(1 for t in name_tokens if t in tokens or t in joined)
+        if covered <= 0:
+            return 0.0
+    if line_tokens:
+        line_hits = sum(1 for t in line_tokens if t in tokens or t in joined)
+        need = 1 if len(line_tokens) == 1 else max(1, (len(line_tokens) + 1) // 2)
+        if line_hits < need:
+            return 0.0
+    elif name_tokens:
+        # Немає «лінійкових» слів (лише serum/treatment) — потрібне добре покриття форми.
+        covered = sum(1 for t in name_tokens if t in tokens or t in joined)
+        if covered < max(1, (len(name_tokens) + 1) // 2):
+            return 0.0
+
+    score = candidate_prefetch_score(query, {"title": slug_title, "url": url})
+    q_vols = extract_volumes(query)
+    u_vols = extract_volumes(vol_slug)
+    if q_vols and u_vols:
+        if volumes_equal(q_vols[0], u_vols[0]):
+            score += 0.12
+        else:
+            score -= 0.1
+    q_kit = bool(_SITEMAP_KIT_RE.search(normalize_text(query)))
+    if _SITEMAP_KIT_RE.search(url) and not q_kit:
+        score -= 0.28
+    if line_tokens:
+        line_hits = sum(1 for t in line_tokens if t in tokens or t in joined)
+        score *= 0.6 + 0.4 * (line_hits / len(line_tokens))
+    return max(0.0, min(1.15, score))
+
+
+def sitemap_brand_presence(site: SiteConfig, brand: str) -> Optional[bool]:
+    """True/False за sitemap; None — sitemap не завантажився."""
+    if not site.sitemap_urls or not brand:
+        return None
+    urls = load_site_sitemap_urls(site)
+    if urls is None:
+        return None
+    patterns = _sitemap_brand_patterns(brand)
+    if not patterns:
+        # Fallback: точний compact бренду з extract_brand.
+        compact = normalize_text(fold_diacritics(brand)).replace(" ", "")
+        if len(compact) < 4:
+            return None
+        patterns = [(compact, ())]
+    return any(_sitemap_url_has_brand(url, patterns) for url in urls)
+
+
+def find_sitemap_results(site: SiteConfig, query: str, debug: bool = False, limit: int = 8) -> Optional[list]:
+    """Кандидати з sitemap (без цін). None — sitemap недоступний; [] — бренд/товар не знайдено."""
+    if not site.sitemap_urls:
+        return None
+    urls = load_site_sitemap_urls(site)
+    if urls is None:
+        if debug:
+            print(f"    [debug] {site.name}: sitemap не завантажився")
+        return None
+    patterns = _sitemap_brand_patterns(query)
+    if not patterns:
+        return []
+    brand_compacts = {c for c, _ in patterns}
+    name_tokens = _sitemap_name_tokens(query, brand_compacts)
+    line_tokens = _sitemap_line_tokens(name_tokens)
+    scored: list[tuple[float, str]] = []
+    for url in urls:
+        if not _sitemap_url_has_brand(url, patterns):
+            continue
+        score = _sitemap_score_url(query, url, name_tokens, line_tokens)
+        if score < SITEMAP_MIN_SCORE:
+            continue
+        scored.append((score, url))
+    scored.sort(key=lambda item: item[0], reverse=True)
+    out = []
+    seen_keys: set[str] = set()
+    best = scored[0][0] if scored else 0.0
+    for score, url in scored:
+        if best and score < best - 0.22:
+            break
+        key = _sitemap_dedupe_key(url)
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        title = url_volume_text(url).strip() or slug_text(url).strip() or url
+        out.append({"title": title, "url": url, "from_sitemap": True, "sitemap_score": round(score, 3)})
+        if len(out) >= limit:
+            break
+    if debug:
+        print(f"    [debug] {site.name}: sitemap → {len(out)} кандидатів (з {len(urls)} URL)")
+    return out
 
 
 def site_carries_brand(site: SiteConfig, query: str, samples: tuple = (), debug: bool = False) -> Optional[bool]:
@@ -3336,9 +3813,15 @@ def site_carries_brand(site: SiteConfig, query: str, samples: tuple = (), debug:
         return None
     try:
         result: Optional[bool] = None
-        if site.kind == "brand_catalog" and brand_listing(site, brand, debug=debug):
+        if site.sitemap_urls:
+            sm = sitemap_brand_presence(site, brand)
+            if sm is True:
+                result = True
+            elif sm is False and site.sitemap_prefer:
+                result = False
+        if result is None and site.kind == "brand_catalog" and brand_listing(site, brand, debug=debug):
             result = True
-        else:
+        if result is None:
             aliases = BRAND_ALIASES.get(brand, [brand])
             probes = list(dict.fromkeys([brand, *aliases[:3]]))
             if brand == "sesderma":
@@ -3577,7 +4060,7 @@ def raw_search(site: SiteConfig, query: str, debug: bool = False, exhaustive: bo
     return [] if responded else None
 
 
-def find_search_results(site: SiteConfig, query: str, debug: bool = False):
+def _find_primary_search_results(site: SiteConfig, query: str, debug: bool = False):
     if site.kind == "woocommerce" and site.api_url:
         return find_woocommerce_results(site, query, debug=debug)
     if site.kind == "live_search" and site.api_url:
@@ -3596,6 +4079,53 @@ def find_search_results(site: SiteConfig, query: str, debug: bool = False):
             return find_card_results(site, query, debug=debug)
         return listing
     return find_html_search_results(site, query, debug=debug)
+
+
+def _search_needs_sitemap_fallback(site: SiteConfig, query: str, results) -> bool:
+    """Звичайний пошук порожній / не відповів / лише шум без бренду чи слабкий prefetch."""
+    if results is None or not results:
+        return True
+    if results_good_enough(site, query, results):
+        return False
+    branded = []
+    for item in results:
+        if not isinstance(item, dict):
+            continue
+        title = item.get("title") or ""
+        url = item.get("url") or ""
+        if not brand_matches(query, title, url):
+            continue
+        if candidate_prefetch_score(query, item) >= float(site.min_similarity) * 0.85:
+            branded.append(item)
+    return not branded
+
+
+def find_search_results(site: SiteConfig, query: str, debug: bool = False):
+    """Пошук сайту + sitemap: prefer спочатку, інакше sitemap як фолбек при слабкій видачі."""
+    sitemap_tried = False
+    # True лише коли sitemap завантажився і точно не дав кандидатів ([]), не коли впав (None).
+    sitemap_confirmed_miss = False
+    if site.sitemap_urls and site.sitemap_prefer:
+        sitemap_hits = find_sitemap_results(site, query, debug=debug)
+        sitemap_tried = True
+        if sitemap_hits:
+            return sitemap_hits
+        sitemap_confirmed_miss = sitemap_hits is not None
+        # [] / None — далі звичайний пошук.
+
+    primary = _find_primary_search_results(site, query, debug=debug)
+
+    if site.sitemap_urls and _search_needs_sitemap_fallback(site, query, primary):
+        if not sitemap_tried:
+            sitemap_hits = find_sitemap_results(site, query, debug=debug)
+            if sitemap_hits:
+                if debug:
+                    print(f"    [debug] {site.name}: sitemap fallback → {len(sitemap_hits)} кандидатів")
+                return sitemap_hits
+        elif sitemap_confirmed_miss and site.sitemap_prefer:
+            # Sitemap уже проглянув каталог — не підміняємо «немає SKU» шумними картками пошуку.
+            return [] if primary is not None else None
+    return primary
 
 
 def dedupe_title_repetition(title: str) -> str:
@@ -5236,28 +5766,15 @@ def _search_one_site_body(
 
     trust_brand = site.kind == "brand_catalog"
     candidates = []
-    if site.listing_only:
-        pool = unique
-        if site.kind == "brand_catalog" and len(pool) > 30:
-            pool = sorted(pool, key=lambda it: -candidate_prefetch_score(query, it))[:140]
-        elif len(pool) > LISTING_MATCH_POOL:
-            pool = sorted(pool, key=lambda it: -candidate_prefetch_score(query, it))[:LISTING_MATCH_POOL]
-        for item in pool:
-            has_price = valid_price(item.get("price")) is not None
-            out_of_stock = item.get("in_stock") is False
-            if not has_price and not out_of_stock:
-                continue
-            if _is_search_or_listing_url(item.get("url") or "") or _is_junk_product_title(item.get("title") or ""):
-                continue
-            product = _preloaded_product(item, query)
-            product["match"] = candidate_score(query, product, trust_brand_context=trust_brand)
-            if product["match"] > 0:
-                candidates.append(product)
-        _confirm_missing_volume(query, candidates, trust_brand=trust_brand)
-    else:
-        scored = sorted(unique, key=lambda item: -candidate_prefetch_score(query, item))
+    sitemap_items = [item for item in unique if item.get("from_sitemap")]
+    listing_items = [item for item in unique if not item.get("from_sitemap")]
+
+    def _load_pdp_candidates(items: list) -> None:
+        if not items:
+            return
+        scored = sorted(items, key=lambda item: -candidate_prefetch_score(query, item))
         picked, seen_pick = [], set()
-        for item in unique[:4] + scored:
+        for item in items[:4] + scored:
             if item["url"] in seen_pick:
                 continue
             seen_pick.add(item["url"])
@@ -5292,6 +5809,29 @@ def _search_one_site_body(
                         candidates.append(product)
                     continue
                 candidates.append(product)
+
+    if site.listing_only:
+        pool = listing_items
+        if site.kind == "brand_catalog" and len(pool) > 30:
+            pool = sorted(pool, key=lambda it: -candidate_prefetch_score(query, it))[:140]
+        elif len(pool) > LISTING_MATCH_POOL:
+            pool = sorted(pool, key=lambda it: -candidate_prefetch_score(query, it))[:LISTING_MATCH_POOL]
+        for item in pool:
+            has_price = valid_price(item.get("price")) is not None
+            out_of_stock = item.get("in_stock") is False
+            if not has_price and not out_of_stock:
+                continue
+            if _is_search_or_listing_url(item.get("url") or "") or _is_junk_product_title(item.get("title") or ""):
+                continue
+            product = _preloaded_product(item, query)
+            product["match"] = candidate_score(query, product, trust_brand_context=trust_brand)
+            if product["match"] > 0:
+                candidates.append(product)
+        _confirm_missing_volume(query, candidates, trust_brand=trust_brand)
+        # Sitemap дає лише URL — ціну й наявність беремо зі сторінки товару.
+        _load_pdp_candidates(sitemap_items)
+    else:
+        _load_pdp_candidates(unique)
 
     if debug:
         for product in sorted(candidates, key=lambda c: -c["match"])[:6]:
