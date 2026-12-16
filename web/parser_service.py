@@ -948,10 +948,16 @@ def _catalog_row(
     return row
 
 
+PARSE_SKIP_OOS = "out_of_stock"
+PARSE_SKIP_OOS_LABEL = "не парсився — немає в наявності"
+
+
 def supplier_out_of_stock(row: dict | None) -> bool:
     """Нашого залишку немає: кількість ≤ 0 або статус «немає в наявності»."""
     if not isinstance(row, dict):
         return False
+    if row.get("parse_skipped") == PARSE_SKIP_OOS:
+        return True
     qty = row.get("stock_qty")
     if qty is not None and qty != "":
         try:
@@ -961,6 +967,32 @@ def supplier_out_of_stock(row: dict | None) -> bool:
             pass
     status = str(row.get("stock_status") or "").strip().lower()
     return "немає в наявності" in status or "немає у наявності" in status
+
+
+def apply_supplier_oos_skip(row: dict) -> dict:
+    """Маркер: не парсили через відсутність у нашому залишку (фід / Діловод)."""
+    if not isinstance(row, dict):
+        return row
+    row["supplier_out"] = True
+    row["parse_skipped"] = PARSE_SKIP_OOS
+    row["found"] = 0
+    row["found_label"] = PARSE_SKIP_OOS_LABEL
+    row["shops_with_brand"] = 0
+    row["position"] = "немає в наявності"
+    row["advice"] = "Парсинг пропущено: немає в нашому залишку (фід / Діловод)"
+    row["diff_min_pct"] = None
+    row["diff_min_uah"] = None
+    row["diff_median_pct"] = None
+    row["market_min"] = None
+    row["market_median"] = None
+    row["market_max"] = None
+    row["min_site"] = None
+    row["min_url"] = None
+    row["shops"] = {}
+    row["unfinished"] = False
+    row["partial"] = False
+    row["from_report"] = True
+    return row
 
 
 async def load_catalog_from_feed() -> list[dict]:
@@ -1185,22 +1217,27 @@ def merge_brand_rows(brand: str, report: dict | None) -> list[dict]:
             row["stock_status"] = item.get("stock_status")
             row["supplier_out"] = supplier_out_of_stock(item)
             row["from_report"] = True
-            mark_row_coverage_state(row)
+            if row["supplier_out"]:
+                apply_supplier_oos_skip(row)
+            else:
+                row.pop("parse_skipped", None)
+                mark_row_coverage_state(row)
             merged.append(row)
         else:
-            merged.append(
-                {
-                    **item,
-                    "shops": {},
-                    "found": 0,
-                    "found_label": "ще не парсився",
-                    "position": None,
-                    "advice": "Запустіть моніторинг бренду, щоб порівняти ціни",
-                    "diff_min_pct": None,
-                    "market_min": None,
-                    "from_report": False,
-                }
-            )
+            stub = {
+                **item,
+                "shops": {},
+                "found": 0,
+                "found_label": "ще не парсився",
+                "position": None,
+                "advice": "Запустіть моніторинг бренду, щоб порівняти ціни",
+                "diff_min_pct": None,
+                "market_min": None,
+                "from_report": False,
+            }
+            if supplier_out_of_stock(item):
+                apply_supplier_oos_skip(stub)
+            merged.append(stub)
 
     # рядки зі старого звіту, яких уже немає у фіді
     for row in report_rows:
@@ -1506,18 +1543,20 @@ def _seed_brand_status_from_report(report: dict | None = None, *, force: bool = 
 def compute_price_stats(rows: list[dict] | None) -> dict:
     """Загальна статистика цін по рядках звіту / merged-таблиці бренду."""
     rows = rows or []
+    oos_skipped = sum(1 for r in rows if supplier_out_of_stock(r))
+    active = [r for r in rows if not supplier_out_of_stock(r)]
     parsed = [
         r
-        for r in rows
+        for r in active
         if r.get("from_report")
         or r.get("shops")
         or r.get("diff_min_pct") is not None
         or (isinstance(r.get("found"), int) and r.get("found") > 0)
     ]
-    # якщо це чистий звіт без from_report — усі рядки зпаршені
-    if not parsed and rows and any(r.get("position") or r.get("diff_min_pct") is not None for r in rows):
-        parsed = list(rows)
-    priced = [r for r in parsed if not supplier_out_of_stock(r)]
+    # якщо це чистий звіт без from_report — усі активні рядки зпаршені
+    if not parsed and active and any(r.get("position") or r.get("diff_min_pct") is not None for r in active):
+        parsed = list(active)
+    priced = list(parsed)
 
     diffs: list[float] = []
     for r in priced:
@@ -1549,6 +1588,7 @@ def compute_price_stats(rows: list[dict] | None) -> dict:
 
     return {
         "parsed": len(parsed),
+        "oos_skipped": oos_skipped,
         "with_diff": len(diffs),
         "avg_diff_min_pct": avg_diff,
         "median_diff_min_pct": med_diff,
@@ -1912,6 +1952,9 @@ def mark_row_coverage_state(row: dict) -> dict:
     """Порожній рядок і обріз дедлайном ще не парсились. Живі відповіді вже в таблиці."""
     if not isinstance(row, dict):
         return row
+    if supplier_out_of_stock(row):
+        apply_supplier_oos_skip(row)
+        return row
     shops = row.get("shops")
     searched = isinstance(shops, dict) and bool(shops)
     if not searched:
@@ -1935,6 +1978,9 @@ def row_search_finished(row: dict) -> bool:
     """Товар уже обійшов магазини. Порожні shops і зірване покриття — ще в черзі."""
     if not isinstance(row, dict) or row.get("id") is None:
         return False
+    # Без нашого залишку в чергу не ставимо — вважаємо «закритим» для парсера.
+    if supplier_out_of_stock(row):
+        return True
     shops = row.get("shops")
     if not isinstance(shops, dict) or not shops:
         return False
@@ -2123,7 +2169,12 @@ def products_for_brand_run(
 
     rotate_chunks ріже pending на BRAND_CHUNK_SIZE. Job сам крутить хвилі
     одного бренду, поки список не закінчиться.
+
+    SKU без нашого залишку (фід / Діловод) у чергу не потрапляють.
     """
+    if not items:
+        return [], 0
+    items = [p for p in items if not supplier_out_of_stock(p)]
     if not items:
         return [], 0
     if fresh:
@@ -2201,7 +2252,9 @@ def brand_still_has_unfinished(brand: str, items: list[dict], report: dict | Non
             done.add(row.get("id"))
             done.add(str(row.get("id")))
     return any(
-        item.get("id") not in done and str(item.get("id")) not in done
+        not supplier_out_of_stock(item)
+        and item.get("id") not in done
+        and str(item.get("id")) not in done
         for item in items
     )
 
@@ -2297,6 +2350,7 @@ def slim_row(row: dict) -> dict:
         "stock_qty": row.get("stock_qty"),
         "stock_status": row.get("stock_status"),
         "supplier_out": bool(row.get("supplier_out")) or supplier_out_of_stock(row),
+        "parse_skipped": row.get("parse_skipped"),
     }
 
 
@@ -2725,6 +2779,12 @@ def build_merged_brand_report(
         pid = item.get("id")
         if pid is None:
             continue
+        if supplier_out_of_stock(item):
+            base = dict(prev_by_id.get(pid) or {})
+            base.update({k: v for k, v in item.items() if v is not None})
+            merged.append(apply_supplier_oos_skip(base))
+            seen.add(pid)
+            continue
         if pid in fresh_by_id:
             row = {k: v for k, v in fresh_by_id[pid].items() if k != "raw"}
             previous = prev_by_id.get(pid)
@@ -2746,7 +2806,13 @@ def build_merged_brand_report(
             seen.add(pid)
         elif pid in prev_by_id:
             old = mark_row_coverage_state(dict(prev_by_id[pid]))
-            stamp_row_parsed_at(old, prev_by_id[pid], fresh=False, previous_report_at=saved_at)
+            # Актуальний stock з каталогу (міг стати OOS після минулого прогону).
+            old["stock_qty"] = item.get("stock_qty")
+            old["stock_status"] = item.get("stock_status")
+            if supplier_out_of_stock(item):
+                apply_supplier_oos_skip(old)
+            else:
+                stamp_row_parsed_at(old, prev_by_id[pid], fresh=False, previous_report_at=saved_at)
             merged.append(old)
             seen.add(pid)
     for pid, row in fresh_by_id.items():
@@ -2855,6 +2921,7 @@ def _run_report_job(
         brand_l = brand.strip().lower()
         brand_items = [p for p in catalog if (p.get("brand") or "").strip().lower() == brand_l]
         full_catalog = brand_items
+        oos_skipped = sum(1 for p in brand_items if supplier_out_of_stock(p))
         job_catalog, resume_offset = products_for_brand_run(
             brand,
             brand_items,
@@ -2863,6 +2930,16 @@ def _run_report_job(
             catchup_days=None if fresh else catchup_days,
             rotate_chunks=False,
         )
+        if oos_skipped:
+            append_parse_event(
+                level="info",
+                kind="job",
+                brand=brand,
+                message=(
+                    f"«{brand}»: пропускаю {oos_skipped} SKU без нашого залишку "
+                    f"(фід / Діловод)"
+                ),
+            )
         if catchup_days and not fresh:
             append_parse_event(
                 level="info",
@@ -3241,7 +3318,16 @@ def _run_report_job(
             ids = {p.get("id") for p in job_catalog if p.get("id") is not None}
             wave_ids = tuple(p.get("id") for p in job_catalog)
             if not job_catalog:
-                _finalize_ok(load_brand_report(brand) or {"rows": [], "total": len(full_catalog)})
+                # Усі SKU або вже пройдені, або без наявності — фіксуємо OOS-маркери в звіті.
+                saved = build_merged_brand_report(
+                    report_scope,
+                    full_catalog,
+                    {},
+                    partial=False,
+                    started_at=parse_started_at,
+                )
+                _persist_report(saved)
+                _finalize_ok(saved)
                 return
             if last_wave_ids is not None and wave_ids == last_wave_ids:
                 stall_hits += 1

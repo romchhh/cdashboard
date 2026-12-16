@@ -86,7 +86,9 @@ def test_saved_attempts_let_the_tail_finish(tmp_path, monkeypatch):
     pending, _offset = ps.products_for_brand_run(
         "Davroe", items, fresh=False, rotate_chunks=True, restart_if_complete=False,
     )
-    assert [item["id"] for item in pending] == list(range(30, 60))
+    # Спочатку SKU без проходу (30–59), далі хвіст з обрізом (0–29); хвиля ≤ BRAND_CHUNK_SIZE.
+    expected = (list(range(30, 60)) + list(range(0, 30)))[: ps.BRAND_CHUNK_SIZE]
+    assert [item["id"] for item in pending] == expected
     assert ps.chunk_is_first_pass("Davroe", pending) is True
     report = ps.load_brand_report("Davroe")
     for row in report["rows"]:
@@ -108,7 +110,8 @@ def test_unparsed_products_run_before_retries(monkeypatch):
     pending, _offset = ps.products_for_brand_run(
         "Davroe", items, fresh=False, rotate_chunks=True,
     )
-    assert [item["id"] for item in pending] == list(range(30, 60))
+    expected = (list(range(30, 60)) + list(range(0, 30)))[: ps.BRAND_CHUNK_SIZE]
+    assert [item["id"] for item in pending] == expected
 
 
 def test_next_wave_continues_the_same_brand(monkeypatch):
@@ -117,12 +120,15 @@ def test_next_wave_continues_the_same_brand(monkeypatch):
     done_n = ps.BRAND_CHUNK_SIZE
     rows = [_finished(i) for i in range(done_n)]
     monkeypatch.setattr(ps, "load_brand_report", lambda brand: {"rows": rows})
-    items = [{"id": i, "brand": "Curaprox"} for i in range(done_n + 50)]
+    rest = 50
+    items = [{"id": i, "brand": "Curaprox"} for i in range(done_n + rest)]
     pending, offset = ps.products_for_brand_run(
         "Curaprox", items, fresh=False, rotate_chunks=True,
     )
     assert offset == done_n
-    assert [item["id"] for item in pending] == list(range(done_n, done_n + ps.BRAND_CHUNK_SIZE))
+    assert [item["id"] for item in pending] == list(
+        range(done_n, done_n + min(rest, ps.BRAND_CHUNK_SIZE))
+    )
 
 
 def test_finished_brand_parses_again(monkeypatch):
@@ -525,15 +531,88 @@ def test_supplier_out_stays_visible_and_leaves_price_stats(monkeypatch):
     by_id = {item["id"]: item for item in merged}
     assert by_id[1]["supplier_out"] is True
     assert by_id[1]["stock_qty"] == 0
-    assert by_id[1]["shops"]["Makeup"]["price"] == 120
+    assert by_id[1]["shops"] == {}
+    assert by_id[1]["parse_skipped"] == ps.PARSE_SKIP_OOS
+    assert by_id[1]["found_label"] == ps.PARSE_SKIP_OOS_LABEL
+    assert by_id[1]["unfinished"] is False
     assert by_id[2]["supplier_out"] is False
+    assert by_id[2]["shops"]["Makeup"]["price"] == 70
     stats = ps.compute_price_stats(merged)
     assert stats["dearer_count"] == 0
     assert stats["cheaper_count"] == 1
     assert stats["avg_diff_min_pct"] == -12
+    assert stats["oos_skipped"] == 1
+    assert stats["parsed"] == 1
     slim = ps.slim_row(by_id[1])
     assert slim["supplier_out"] is True
+    assert slim["parse_skipped"] == ps.PARSE_SKIP_OOS
+    assert slim["found_label"] == ps.PARSE_SKIP_OOS_LABEL
     assert slim["stock_status"] == "Немає в наявності"
+
+
+def test_products_for_brand_run_skips_our_out_of_stock(monkeypatch):
+    import web.parser_service as ps
+
+    monkeypatch.setattr(ps, "load_brand_report", lambda brand: None)
+    monkeypatch.setattr(ps, "parser_auto_rotation_allowed", lambda: False)
+    items = [
+        {"id": 1, "brand": "Elemis", "stock_qty": 0, "stock_status": "Немає в наявності"},
+        {"id": 2, "brand": "Elemis", "stock_qty": 3, "stock_status": "В наявності"},
+        {"id": 3, "brand": "Elemis", "stock_qty": None, "stock_status": "немає у наявності"},
+        {"id": 4, "brand": "Elemis", "stock_qty": 1, "stock_status": "В наявності"},
+    ]
+    pending, offset = ps.products_for_brand_run("Elemis", items, fresh=True)
+    assert offset == 0
+    assert [p["id"] for p in pending] == [2, 4]
+    empty, _ = ps.products_for_brand_run(
+        "Elemis",
+        [items[0], items[2]],
+        fresh=True,
+    )
+    assert empty == []
+
+
+def test_run_catalog_skips_our_out_of_stock(monkeypatch):
+    import cosmyparser.catalog_report as cr
+
+    seen = []
+
+    def fake_search_all(query, **kwargs):
+        seen.append(query)
+        return {"results": [], "misses": [], "query": query, "our_price": None}
+
+    monkeypatch.setattr(cr, "search_all", fake_search_all)
+    monkeypatch.setattr(cr, "clear_http_memory_cache", lambda: None)
+    monkeypatch.setattr(cr, "_save_report", lambda *a, **k: None)
+    monkeypatch.setattr(cr, "_load_saved_report", lambda *a, **k: None)
+    monkeypatch.setattr(cr, "write_excel", lambda *a, **k: None)
+    catalog = [
+        {
+            "id": 1,
+            "brand": "Elemis",
+            "query": "Elemis Cream 50 мл",
+            "our_price": 100,
+            "stock_qty": 0,
+            "stock_status": "Немає в наявності",
+        },
+        {
+            "id": 2,
+            "brand": "Elemis",
+            "query": "Elemis Serum 30 мл",
+            "our_price": 80,
+            "stock_qty": 2,
+            "stock_status": "В наявності",
+        },
+    ]
+    report = cr.run_catalog(catalog=catalog, write_excel_file=False, workers=1)
+    assert report["oos_skipped"] == 1
+    assert report["total"] == 2
+    assert len(seen) == 1
+    assert "Serum" in seen[0]
+    by_id = {r["id"]: r for r in report["rows"]}
+    assert by_id[1]["parse_skipped"] == cr.PARSE_SKIP_OOS
+    assert by_id[1]["found_label"] == cr.PARSE_SKIP_OOS_LABEL
+    assert by_id[1]["shops"] == {}
 
 
 def test_health_marks_catalog_without_a_product_deadline(monkeypatch):

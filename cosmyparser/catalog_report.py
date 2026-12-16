@@ -48,6 +48,55 @@ from cosmy_parse import (
 )
 
 SITE_NAMES = [site.name for site in SITES]
+
+
+PARSE_SKIP_OOS = "out_of_stock"
+PARSE_SKIP_OOS_LABEL = "не парсився — немає в наявності"
+
+
+def our_product_out_of_stock(row: dict | None) -> bool:
+    """Немає нашого залишку (фід Cosmy / Діловод): qty ≤ 0 або статус «немає в наявності»."""
+    if not isinstance(row, dict):
+        return False
+    qty = row.get("stock_qty")
+    if qty is not None and qty != "":
+        try:
+            if float(qty) <= 0:
+                return True
+        except (TypeError, ValueError):
+            pass
+    status = str(row.get("stock_status") or "").strip().lower()
+    return "немає в наявності" in status or "немає у наявності" in status
+
+
+def build_oos_skip_row(product: dict) -> dict:
+    """Заглушка звіту: SKU без нашого залишку не парсимо і не беремо в статистику цін."""
+    return {
+        **product,
+        "supplier_out": True,
+        "parse_skipped": PARSE_SKIP_OOS,
+        "ref_volume": product.get("ref_volume") or product.get("option_value"),
+        "found": 0,
+        "found_label": PARSE_SKIP_OOS_LABEL,
+        "shops_with_brand": 0,
+        "market_min": None,
+        "min_site": None,
+        "min_url": None,
+        "market_median": None,
+        "market_avg": None,
+        "market_max": None,
+        "diff_min_uah": None,
+        "diff_min_pct": None,
+        "diff_median_pct": None,
+        "rank": None,
+        "rank_label": None,
+        "position": "немає в наявності",
+        "advice": "Парсинг пропущено: немає в нашому залишку (фід / Діловод)",
+        "shops": {},
+        "partial": False,
+        "unfinished": False,
+        "from_report": True,
+    }
 SITE_KINDS = {
     "html": "пошук на сайті",
     "woocommerce": "API пошуку",
@@ -718,7 +767,6 @@ def run_catalog(
     catalog = list(catalog) if catalog is not None else load_catalog()
     if ids:
         catalog = [p for p in catalog if p.get("id") in ids]
-    total = len(catalog)
     started = datetime.now().isoformat(timespec="seconds")
     started_epoch = time.time()
     out_xlsx = Path(output_xlsx) if output_xlsx else REPORT_XLSX
@@ -726,8 +774,12 @@ def run_catalog(
 
     # бренд з фіда -> аліаси рушія; бренд завжди присутній у запиті
     catalog = [
-        {**p, "query": ensure_brand_in_query(p["query"], p.get("brand") or "")} for p in catalog
+        {**p, "query": ensure_brand_in_query(p.get("query") or "", p.get("brand") or "")}
+        for p in catalog
     ]
+    oos_rows = [build_oos_skip_row(p) for p in catalog if our_product_out_of_stock(p)]
+    catalog = [p for p in catalog if not our_product_out_of_stock(p)]
+    total = len(catalog)
     samples_by_brand = {}
     for product in catalog:
         samples_by_brand.setdefault(extract_brand(product["query"]), []).append(product["query"])
@@ -758,27 +810,40 @@ def run_catalog(
     def _write_partial(*, final: bool = False) -> dict:
         ready = [r for r in rows if r]
         slim_ready = [{k: v for k, v in r.items() if k != "raw"} for r in ready]
+        # OOS-заглушки завжди в звіті (не в черзі парсингу).
+        oos_by_id = {r.get("id"): r for r in oos_rows if r.get("id") is not None}
+        for stub in oos_rows:
+            pid = stub.get("id")
+            if pid is None or not any(r.get("id") == pid for r in slim_ready):
+                slim_ready.append(stub)
         ready_by_id = {r.get("id"): r for r in slim_ready if r.get("id") is not None}
         prev = _load_saved_report(scope) if not final else None
         prev_rows = list((prev or {}).get("rows") or [])
         if not final and ready_by_id and prev_rows:
-            stored = _merge_partial_stored(catalog, ready_by_id, prev_rows, final=final)
+            stored = _merge_partial_stored(catalog + oos_rows, ready_by_id, prev_rows, final=final)
+            # Після merge знову накладаємо OOS-маркери (старі shops не повертаємо в статистику).
+            for idx, row in enumerate(stored):
+                if isinstance(row, dict) and row.get("id") in oos_by_id:
+                    stored[idx] = build_oos_skip_row({**oos_by_id[row["id"]], **row})
         else:
             stored = slim_ready
+        report_total = total + len(oos_rows)
         report = {
             "generated_at": datetime.now().isoformat(timespec="seconds"),
             "started_at": started,
-            "total": total,
-            "catalog_total": total,
+            "total": report_total,
+            "catalog_total": report_total,
             "sites": SITE_NAMES,
             "rows": stored,
             "partial": not final,
+            "oos_skipped": len(oos_rows),
         }
         try:
             _save_report(scope, report)
         except OSError:
             pass
-        report["rows"] = ready
+        # Повертаємо те саме, що зберегли (OOS-skip теж), без raw.
+        report["rows"] = [{k: v for k, v in r.items() if k != "raw"} for r in stored]
         return report
 
     def _live_row(product: dict, payload: dict, *, partial: bool) -> dict:
@@ -913,8 +978,6 @@ def run_catalog(
 
     if run_cancelled:
         report = _write_partial(final=False)
-        report["total"] = total
-        report["catalog_total"] = total
         report["partial"] = True
         if progress:
             _emit_progress(
@@ -923,7 +986,7 @@ def run_catalog(
                     "state": "error",
                     "phase": "cancelled",
                     "current": done,
-                    "total": total,
+                    "total": total + len(oos_rows),
                     "product": "зупинено",
                     "generated_at": report.get("generated_at"),
                     "started_epoch": started_epoch,
@@ -933,7 +996,6 @@ def run_catalog(
 
     disambiguate_shared_cards([row for row in rows if row])
     report = _write_partial(final=True)
-    report["total"] = total
     report["partial"] = False
     if write_excel_file:
         try:
@@ -945,10 +1007,11 @@ def run_catalog(
             "state": "done",
             "phase": "done",
             "current": total,
-            "total": total,
+            "total": total + len(oos_rows),
             "file": str(out_xlsx if write_excel_file else scope),
             "generated_at": report["generated_at"],
             "started_epoch": started_epoch,
+            "oos_skipped": len(oos_rows),
         })
     return report
 
