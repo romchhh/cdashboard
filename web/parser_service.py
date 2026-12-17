@@ -952,6 +952,48 @@ def _catalog_row(
 PARSE_SKIP_OOS = "out_of_stock"
 PARSE_SKIP_OOS_LABEL = "не парсився — немає в наявності"
 
+# Та сама логіка, що в catalog_report, але без імпорту парсера:
+# сторінка брендів не повинна тягнути cosmy_parse.
+_SELLABLE_LEAD_TIME_RE = re.compile(
+    r"(?:\d+\s*[-–—]\s*\d+\s*дн)|(?:\b\d+\s*дн)|(?:\d+\s*[-–—]\s*\d+\s*day)|(?:\b\d+\s*days?\b)",
+    re.I,
+)
+
+
+def _stock_status_unavailable(status: str) -> bool:
+    s = (status or "").strip().lower()
+    return (
+        "немає в наявності" in s
+        or "немає у наявності" in s
+        or "нет в наличии" in s
+        or "out of stock" in s
+    )
+
+
+def _stock_status_sellable(status: str) -> bool:
+    s = (status or "").strip().lower()
+    if not s or _stock_status_unavailable(s):
+        return False
+    if "в наявності" in s or "у наявності" in s or "in stock" in s:
+        return True
+    return bool(_SELLABLE_LEAD_TIME_RE.search(s))
+
+
+def _row_out_of_stock(row: dict) -> bool:
+    status = str(row.get("stock_status") or "")
+    if _stock_status_sellable(status):
+        return False
+    if _stock_status_unavailable(status):
+        return True
+    qty = row.get("stock_qty")
+    if qty is not None and qty != "":
+        try:
+            if float(qty) <= 0:
+                return True
+        except (TypeError, ValueError):
+            pass
+    return False
+
 
 def supplier_out_of_stock(row: dict | None) -> bool:
     """Справді немає в Cosmy: «немає в наявності» або qty ≤ 0 без lead-time статусу.
@@ -961,13 +1003,11 @@ def supplier_out_of_stock(row: dict | None) -> bool:
     """
     if not isinstance(row, dict):
         return False
-    from cosmyparser.catalog_report import our_product_out_of_stock
-
     status = str(row.get("stock_status") or "").strip()
     qty = row.get("stock_qty")
     has_stock_signal = bool(status) or (qty is not None and qty != "")
     if has_stock_signal:
-        return our_product_out_of_stock(row)
+        return _row_out_of_stock(row)
     return row.get("parse_skipped") == PARSE_SKIP_OOS
 
 
