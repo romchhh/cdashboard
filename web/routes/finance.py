@@ -4,9 +4,41 @@ from web.deps import *  # noqa: F403, F401
 from web.clients_query import *  # noqa: F403, F401
 
 import asyncio
+import re
 from fastapi import APIRouter
 
 router = APIRouter()
+
+# Пробіли-роздільники тисяч: звичайний, NBSP, вузький NBSP тощо.
+_AMOUNT_SPACE_RE = re.compile(r"[\s\u00a0\u202f\u2007\u2009\u2008\u200a']+")
+
+
+def parse_money_amount(raw: str | None) -> float | None:
+    """Сума з форми → float > 0.
+
+    Приклади: 24749 | 24 749 | 24.749 | 1.500,50 | 1500.50 | 1 500,50
+    Крапка: роздільник тисяч, якщо після останньої крапки рівно 3 цифри
+    (24.749 → 24749); інакше — десяткова (1500.50).
+    Кома завжди десяткова; тоді всі крапки — тисячі.
+    """
+    if raw is None:
+        return None
+    cleaned = _AMOUNT_SPACE_RE.sub("", str(raw).strip())
+    if not cleaned:
+        return None
+    if "," in cleaned:
+        cleaned = cleaned.replace(".", "").replace(",", ".")
+    elif cleaned.count(".") > 1:
+        cleaned = cleaned.replace(".", "")
+    elif cleaned.count(".") == 1:
+        left, right = cleaned.split(".", 1)
+        if right.isdigit() and len(right) == 3 and left.isdigit():
+            cleaned = left + right
+    try:
+        value = float(cleaned)
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0 else None
 
 @router.get("/", response_class=HTMLResponse)
 async def index(request: Request, user: str = Depends(get_current_user)):
@@ -1676,13 +1708,8 @@ async def manual_expense_post(
         filter_date_single_str=filter_date_single_str,
         filter_page=filter_page,
     )
-    try:
-        amount_val = float(amount.replace(",", ".").replace(" ", "").strip())
-    except (ValueError, AttributeError):
-        return RedirectResponse(
-            url=_manual_expense_redirect_url(error="amount", **filt), status_code=302
-        )
-    if amount_val <= 0:
+    amount_val = parse_money_amount(amount)
+    if amount_val is None:
         return RedirectResponse(
             url=_manual_expense_redirect_url(error="amount", **filt), status_code=302
         )
@@ -1743,13 +1770,8 @@ async def manual_expense_edit_post(
         filter_date_single_str=filter_date_single_str,
         filter_page=filter_page,
     )
-    try:
-        amount_val = float(amount.replace(",", ".").replace(" ", "").strip())
-    except (ValueError, AttributeError):
-        return RedirectResponse(
-            url=_manual_expense_redirect_url(error="amount", **filt), status_code=302
-        )
-    if amount_val <= 0:
+    amount_val = parse_money_amount(amount)
+    if amount_val is None:
         return RedirectResponse(
             url=_manual_expense_redirect_url(error="amount", **filt), status_code=302
         )
@@ -2037,11 +2059,8 @@ async def cash_in_post(
     description: str = Form(""),
     datetime_tx: str = Form(""),
 ):
-    try:
-        amount_val = float(amount.replace(",", ".").replace(" ", "").strip())
-    except (ValueError, AttributeError):
-        return RedirectResponse(url="/cash?error=amount", status_code=302)
-    if amount_val <= 0:
+    amount_val = parse_money_amount(amount)
+    if amount_val is None:
         return RedirectResponse(url="/cash?error=amount", status_code=302)
     tx_date = parse_tx_datetime(datetime_tx)
 
@@ -2077,11 +2096,8 @@ async def cash_out_post(
     description: str = Form(""),
     datetime_tx: str = Form(""),
 ):
-    try:
-        amount_val = float(amount.replace(",", ".").replace(" ", "").strip())
-    except (ValueError, AttributeError):
-        return RedirectResponse(url="/cash?error=amount", status_code=302)
-    if amount_val <= 0:
+    amount_val = parse_money_amount(amount)
+    if amount_val is None:
         return RedirectResponse(url="/cash?error=amount", status_code=302)
     cat_id = int(category_id) if category_id and str(category_id).isdigit() else None
     if not cat_id:
@@ -2122,11 +2138,8 @@ async def cash_edit_post(
     category_id: str = Form(""),
 ):
     """Редагувати операцію готівки (тільки source=CASH)."""
-    try:
-        amount_val = float(amount.replace(",", ".").replace(" ", "").strip())
-    except (ValueError, AttributeError):
-        return RedirectResponse(url="/cash?error=amount", status_code=302)
-    if amount_val <= 0:
+    amount_val = parse_money_amount(amount)
+    if amount_val is None:
         return RedirectResponse(url="/cash?error=amount", status_code=302)
     tx_date = parse_tx_datetime(datetime_tx)
 

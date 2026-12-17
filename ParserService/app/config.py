@@ -42,11 +42,12 @@ REQUIRE_API_KEY = os.getenv("PARSER_REQUIRE_API_KEY", "1").strip().lower() not i
 
 # --- Ліміти проти OOM (Linux "Killed") / nginx 502. Міняти тут, не в .env. ---
 # Catalog: N товарів паралельно; кожен товар → до MAX_SITE_WORKERS магазинів.
+# 4×5, плюс HOST_CONCURRENCY=2: кілька SKU одночасно без завалу одного сайту.
 MAX_SKU_WORKERS = 4
-MAX_SITE_WORKERS = 8
+MAX_SITE_WORKERS = 5
 MAX_RUNNING_JOBS = 1
 # Чистити HTTP/listing кеш кожні N готових товарів.
-CACHE_CLEAR_EVERY = 5
+CACHE_CLEAR_EVERY = 8
 # Скільки завершених job тримати в RAM (рядки звіту важкі).
 MAX_JOBS_KEPT = 4
 # TTL завершеного job (сек) — потім викидаємо з памʼяті.

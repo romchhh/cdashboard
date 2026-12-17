@@ -505,6 +505,21 @@ def test_supplier_out_stays_visible_and_leaves_price_stats(monkeypatch):
     status_only = {"stock_qty": None, "stock_status": "немає в наявності"}
     assert ps.supplier_out_of_stock(status_only) is True
     assert ps.supplier_out_of_stock({"stock_qty": None, "stock_status": None}) is False
+    # qty=0 + «1-3 дні» — легко з постачальника → парсимо
+    lead = {"stock_qty": 0, "stock_status": "1-3 дні"}
+    assert ps.supplier_out_of_stock(lead) is False
+    assert ps.supplier_out_of_stock({"stock_qty": 0, "stock_status": "1–3 дні"}) is False
+    assert ps.supplier_out_of_stock({"stock_qty": 0, "stock_status": "2-5 днів"}) is False
+    assert ps.supplier_out_of_stock({"stock_qty": 0, "stock_status": "В наявності"}) is False
+    # qty=0 без sellable-статусу — справді немає
+    assert ps.supplier_out_of_stock({"stock_qty": 0, "stock_status": None}) is True
+    # живий lead-time перебиває старий parse_skipped
+    assert (
+        ps.supplier_out_of_stock(
+            {"stock_qty": 0, "stock_status": "1-3 дні", "parse_skipped": "out_of_stock"}
+        )
+        is False
+    )
 
     monkeypatch.setattr(ps, "catalog_for_brand", lambda brand: [row, instock])
     merged = ps.merge_brand_rows(

@@ -345,42 +345,25 @@ def _release_catalog_slot(brand: str | None, *, max_age: float = 20.0) -> str | 
 
 
 class _site_workers_cap:
-    """Патч ThreadPoolExecutor на час scrape — навіть старий runtime без SITE_SEARCH_WORKERS."""
+    """Ліміт лише на пул сайтів одного SKU.
+
+    Глобальний патч ThreadPoolExecutor раніше різав і пул товарів,
+    тож «кілька SKU одночасно» зводилось до одного ліміту з магазинами.
+    """
 
     def __init__(self, max_workers: int):
         self.max_workers = max(1, int(max_workers))
-        self._real = None
 
     def __enter__(self):
-        import concurrent.futures as cf
+        try:
+            import cosmy_parse as cp  # type: ignore
 
-        self._real = cf.ThreadPoolExecutor
-        max_workers = self.max_workers
-        real = self._real
-
-        class CappedExecutor(real):  # type: ignore[misc, valid-type]
-            def __init__(self, *args, **kwargs):
-                want = kwargs.get("max_workers")
-                if want is None and args:
-                    want = args[0]
-                    args = args[1:]
-                try:
-                    n = int(want) if want is not None else max_workers
-                except (TypeError, ValueError):
-                    n = max_workers
-                kwargs["max_workers"] = max(1, min(n, max_workers))
-                super().__init__(*args, **kwargs)
-
-        _EXEC_PATCH_LOCK.acquire()
-        cf.ThreadPoolExecutor = CappedExecutor  # type: ignore[misc]
+            cp.SITE_SEARCH_WORKERS = self.max_workers
+        except Exception:
+            logger.exception("Не вдалося виставити SITE_SEARCH_WORKERS")
         return self
 
     def __exit__(self, *exc):
-        import concurrent.futures as cf
-
-        if self._real is not None:
-            cf.ThreadPoolExecutor = self._real  # type: ignore[misc]
-        _EXEC_PATCH_LOCK.release()
         return False
 
 

@@ -1,4 +1,4 @@
-"""Черга парсера: бренди старше 10 днів, незавершене не губиться."""
+"""Черга парсера: бренди старше CYCLE_DAYS, незавершене не губиться."""
 
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
@@ -22,7 +22,7 @@ def test_brands_split_evenly_across_cycle():
     for day in range(CYCLE_DAYS):
         chunk = brands_for_rotation_day(names, day)
         assert chunk
-        assert len(chunk) in (2, 3)
+        assert len(chunk) in (3, 4)  # 25 брендів / CYCLE_DAYS
         seen.extend(chunk)
     assert sorted(seen, key=str.lower) == sorted(names, key=str.lower)
     assert len(seen) == len(set(seen))
@@ -122,16 +122,18 @@ def test_rotation_night_window_kyiv():
     assert in_rotation_night(late) is False
 
 
-def test_weekend_blocks_auto_rotation():
+def test_weekend_allows_auto_rotation():
     sat_night = datetime(2026, 10, 17, 2, 0, tzinfo=KYIV_TZ)  # Saturday
     assert is_weekend_kyiv(sat_night) is True
     assert in_rotation_night(sat_night) is True
-    assert parser_auto_rotation_allowed(sat_night) is False
+    assert parser_auto_rotation_allowed(sat_night) is True
     fri_night = datetime(2026, 10, 16, 2, 0, tzinfo=KYIV_TZ)  # Friday
     assert parser_auto_rotation_allowed(fri_night) is True
+    sun_late = datetime(2026, 10, 18, 23, 0, tzinfo=KYIV_TZ)  # Sunday outside window
+    assert parser_auto_rotation_allowed(sun_late) is False
 
 
-def test_advance_parser_rotation_skips_weekend(monkeypatch):
+def test_advance_parser_rotation_runs_on_weekend(monkeypatch):
     import web.parser_service as ps
 
     monkeypatch.setattr(
@@ -139,10 +141,32 @@ def test_advance_parser_rotation_skips_weekend(monkeypatch):
         "_kyiv_now",
         lambda: datetime(2026, 10, 18, 2, 0, tzinfo=ZoneInfo("Europe/Kiev")),
     )
-    monkeypatch.setattr(ps, "_load_rotation", lambda: {"pending": ["Sesderma"], "current": None})
+    monkeypatch.setattr(
+        ps,
+        "_load_rotation",
+        lambda: {
+            "pending": ["Sesderma"],
+            "current": None,
+            "built_for": "2026-10-18",
+            "cycle_days": ps.CYCLE_DAYS,
+            "done": [],
+            "skipped": [],
+        },
+    )
+    monkeypatch.setattr(ps, "_save_rotation", lambda state: None)
     monkeypatch.setattr(ps, "_rotation_busy", lambda: False)
+    monkeypatch.setattr(ps, "report_status", lambda: {"state": "idle"})
+    monkeypatch.setattr(ps, "_enabled_brand_names", lambda: ["Sesderma"])
+    monkeypatch.setattr(ps, "_last_parsed_map", lambda: {})
+    monkeypatch.setattr(ps, "_requeue_failed_night_brand", lambda state, job: state)
+    monkeypatch.setattr(
+        ps,
+        "start_report",
+        lambda **kwargs: ({"state": "running", "brand": kwargs.get("brand") or "Sesderma"}, 200),
+    )
     result = ps.advance_parser_rotation()
-    assert result["action"] == "weekend"
+    assert result.get("action") != "weekend"
+    assert result.get("action") in ("started", "busy", "empty", "waiting")
 
 
 def test_next_rotation_info_daytime_points_to_tonight(monkeypatch):

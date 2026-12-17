@@ -35,11 +35,21 @@ class CashOutStates(StatesGroup):
 
 
 def _parse_amount(text: str) -> float | None:
-    """Парсинг суми з тексту (дозволяє кому та пробіли)."""
+    """Парсинг суми: пробіли/NBSP/крапка як тисячі, кома або крапка як десяткова."""
+    import re
+
     try:
-        cleaned = text.replace(",", ".").replace(" ", "").strip()
+        cleaned = re.sub(r"[\s\u00a0\u202f\u2007\u2009\u2008\u200a']+", "", (text or "").strip())
         if not cleaned:
             return None
+        if "," in cleaned:
+            cleaned = cleaned.replace(".", "").replace(",", ".")
+        elif cleaned.count(".") > 1:
+            cleaned = cleaned.replace(".", "")
+        elif cleaned.count(".") == 1:
+            left, right = cleaned.split(".", 1)
+            if right.isdigit() and len(right) == 3 and left.isdigit():
+                cleaned = left + right
         value = float(cleaned)
         return value if value > 0 else None
     except ValueError:

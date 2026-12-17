@@ -1373,9 +1373,10 @@ def clear_http_cache() -> None:
         _HTTP_CACHE.clear()
 
 
-# Скільки одночасних запитів до одного хоста. Без обмеження 8 SKU × N магазинів × кандидати
-# перевантажують дрібні сайти → таймаути → хибне «магазин не відповів».
-HOST_CONCURRENCY = 3
+# Скільки одночасних запитів до одного хоста.
+# 4 SKU паралельно б’ють у ті самі пріоритетні магазини — 2 слоти на хост,
+# решта чекає в черзі замість таймаутів і хибного «не відповів».
+HOST_CONCURRENCY = 2
 # Підряд невдалих запитів (таймаут/мережа), після яких хост відкладається на HOST_COOLDOWN секунд.
 HOST_FAIL_LIMIT = 6
 HOST_COOLDOWN = 40.0
@@ -6035,12 +6036,29 @@ PRIORITY_SITES = (
 )
 
 
-# Глобальний ліміт паралельних магазинів у search_all (None = усі).
-# Worker виставляє низьке значення, щоб catalog×sites не вбивав VPS OOM.
-# Однаковий fan-out для локального прогону і ParserService (там ще раз ставиться MAX_SITE_WORKERS).
-SITE_SEARCH_WORKERS: Optional[int] = 8
+# Скільки магазинів один товар опитує одночасно.
+# Окремо від паралелі SKU: 4 товари × 5 сайтів, а не 6×8 у ті самі хости.
+SITE_SEARCH_WORKERS: Optional[int] = 5
+
+
+class SiteSearchExecutor(ThreadPoolExecutor):
+    """Пул сайтів одного SKU. Не ділить ліміт із пулом товарів у run_catalog."""
+
+    def __init__(self, max_workers: Optional[int] = None, *args, **kwargs):
+        cap = SITE_SEARCH_WORKERS
+        try:
+            want = int(max_workers) if max_workers is not None else (int(cap) if cap else 5)
+        except (TypeError, ValueError):
+            want = 5
+        if cap is not None:
+            try:
+                want = max(1, min(want, int(cap)))
+            except (TypeError, ValueError):
+                want = max(1, want)
+        super().__init__(max_workers=max(1, want), *args, **kwargs)
 # Каталог: після стількох точних цін решту магазинів не чекаємо (пріоритетні вже перші в черзі).
-CATALOG_ENOUGH_MATCHES = 6
+# 12 — більше порівнянь на SKU; раніше 6 занадто рано різало хвіст сайтів.
+CATALOG_ENOUGH_MATCHES = 12
 
 
 RETRY_SEARCH_DEADLINE = 120.0
@@ -6136,7 +6154,7 @@ def search_all(
             pool_size = max(1, min(pool_size, int(cap)))
         except (TypeError, ValueError):
             pool_size = max(1, len(active))
-    pool = ThreadPoolExecutor(max_workers=pool_size)
+    pool = SiteSearchExecutor(max_workers=pool_size)
     futs = {
         pool.submit(search_one_site, site, query, debug, our_price, samples): site
         for site in active

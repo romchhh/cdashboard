@@ -155,7 +155,7 @@
   var ROWS = dataEl ? JSON.parse(dataEl.textContent) : [];
   var TOTAL = ROWS.length;
   var LAST_AT = {{ (format_parsed_at(brand_info.last_parsed_at if brand_info else None)) | tojson }};
-  var PMX_COLS = 7;
+  var PMX_COLS = 6;
   var state = { filter: 'all', q: '', sort: 'default', open: {}, flash: {} };
   var idIndex = {};
   ROWS.forEach(function (r, i) { if (r.id != null) idIndex[String(r.id)] = i; });
@@ -194,13 +194,23 @@
     return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
   }
   function parsedRow(r) { return !!r.from_report; }
+  function stockStatusSellable(st) {
+    st = String(st || '').toLowerCase().trim();
+    if (!st) return false;
+    if (/немає в наявності|немає у наявності|нет в наличии/.test(st)) return false;
+    if (/в наявності|у наявності|in stock/.test(st)) return true;
+    /* 1-3 дні / 2–5 днів — легко з постачальника */
+    return /\d+\s*[-–—]\s*\d+\s*дн|\b\d+\s*дн|\d+\s*[-–—]\s*\d+\s*day|\b\d+\s*days?\b/.test(st);
+  }
   function supplierOut(r) {
     if (!r) return false;
-    if (r.parse_skipped === 'out_of_stock') return true;
-    if (r.supplier_out) return true;
+    var st = String(r.stock_status || '');
+    if (stockStatusSellable(st)) return false;
+    var stl = st.toLowerCase();
+    if (/немає в наявності|немає у наявності|нет в наличии/.test(stl)) return true;
     if (r.stock_qty != null && r.stock_qty !== '' && Number(r.stock_qty) <= 0) return true;
-    var st = String(r.stock_status || '').toLowerCase();
-    return st.indexOf('немає в наявності') !== -1 || st.indexOf('немає у наявності') !== -1;
+    if (r.parse_skipped === 'out_of_stock' || r.supplier_out) return true;
+    return false;
   }
   function stillWaiting(r, an) {
     if (supplierOut(r)) return false;
@@ -436,13 +446,6 @@
     var delta = oos || pending || an.delta == null
       ? '<span class="pmx-delta" style="background:#f1f5f9;color:#94a3b8">—</span>'
       : '<span class="pmx-delta" style="' + deltaStyle(an.delta) + '">' + fmtPct(an.delta) + '<small>' + esc(an.minSite || r.min_site || '') + '</small></span>';
-    var pos = oos ? 'немає в наявності' : (an.position || r.position || '');
-    var posHtml = oos
-      ? '<span class="pmx-pos pmx-pos--none" title="Парсинг пропущено: немає в нашому залишку">не парсили — немає в наявності</span>'
-      : (stillWaiting(r, an)
-      ? '<span class="pmx-pos pmx-pos--none">ще не парсилось</span>'
-      : (pending ? '<span class="pmx-pos pmx-pos--none">не парсився</span>'
-      : '<span class="pmx-pos ' + posClass(pos) + '" title="' + esc(an.advice || r.advice || '') + '">' + esc(pos || '—') + '</span>'));
     var flash = state.flash[r.id] ? ' is-live-flash' : '';
     var html = '<tr class="pmx-row' + (oos ? ' is-oos' : '') + (pending ? ' is-pending' : '') + (open ? ' is-open' : '') + flash + '" data-i="' + idx + '" data-id="' + esc(r.id) + '">' +
       '<td class="c-idx">' + (idx + 1) + '</td>' +
@@ -455,7 +458,7 @@
       '<td class="c-delta">' + delta + '</td>' +
       rangeCell(r, an) +
       competitorsCell(r, an) +
-      '<td class="c-pos">' + posHtml + '</td></tr>';
+      '</tr>';
     if (open) html += detailHtml(r, an, PMX_COLS);
     return html;
   }
@@ -558,7 +561,7 @@
         else {
           ds.push(an.delta); sumD += an.delta; cntD++;
           if (an.reliable) dsStrong.push(an.delta);
-          if (an.position === 'перевірте збіг' || an.position === 'умовно дешевше') check++;
+          if (!an.reliable && an.delta < -0.5) check++;
           else if (an.delta < -0.5) { cheaper++; if (an.reliable) softCheap++; }
           else if (an.delta <= 3) at++;
           else dearer++;
@@ -602,7 +605,7 @@
     html += '<div class="pmx-card"><div class="pmx-card-head"><span>Ціни vs ринок</span><span>медіана (надійні) ' + (medStrong == null ? '—' : fmtPct(medStrong)) + '</span></div>' +
       '<div class="pmx-big ' + dCls + '">' + (medStrong != null ? fmtPct(medStrong) : (avgD == null ? '—' : fmtPct(avgD))) + '<small>Δ до мін.</small></div>' +
       '<div class="pmx-stack">' + seg('pmx-seg-green', cheaper, priceN) + seg('pmx-seg-violet', check, priceN) + seg('pmx-seg-blue', at, priceN) + seg('pmx-seg-red', dearer, priceN) + seg('pmx-seg-grey', nodata, priceN) + '</div>' +
-      '<div class="pmx-legend-inline"><span style="--dot:#22c55e">дешевші: <b>' + cheaper + '</b></span><span style="--dot:#8b5cf6">умовні: <b>' + check + '</b></span><span style="--dot:#3b82f6">≈ ринок: <b>' + at + '</b></span><span style="--dot:#ef4444">дорожчі: <b>' + dearer + '</b></span></div>' +
+      '<div class="pmx-legend-inline"><span style="--dot:#22c55e">дешевші: <b>' + cheaper + '</b></span><span style="--dot:#8b5cf6">дешевші (1 магазин): <b>' + check + '</b></span><span style="--dot:#3b82f6">≈ ринок: <b>' + at + '</b></span><span style="--dot:#ef4444">дорожчі: <b>' + dearer + '</b></span></div>' +
       '<div class="pmx-sub">усі порівняння медіана ' + (medD == null ? '—' : fmtPct(medD)) + (softCheap ? ' · з ≥2 магазинами дешевші: <b>' + softCheap + '</b>' : '') + '</div></div>';
     html += '<div class="pmx-card"><div class="pmx-card-head"><span>Якість по магазинах</span><span>' + tops.length + ' з надійними збігами</span></div>' +
       '<div class="pmx-big">' + tops.length + '<small>/ ' + SITES.length + '</small></div>' +
@@ -626,10 +629,10 @@
     switch (state.filter) {
       case 'found': return p && an.found >= 1;
       case 'strong': return p && an.reliable;
-      case 'weak': return p && (an.found < 2 || an.odd > 0 || an.weak > 0 || an.position === 'перевірте збіг' || an.position === 'умовно дешевше');
+      case 'weak': return p && (an.found < 2 || an.odd > 0 || an.weak > 0);
       case 'none': return p && an.found === 0;
-      case 'dearer': return p && an.delta != null && an.delta > 3 && an.position !== 'перевірте збіг';
-      case 'cheaper': return p && an.delta != null && an.delta < -0.5 && an.position === 'дешевше за всіх';
+      case 'dearer': return p && an.delta != null && an.delta > 3;
+      case 'cheaper': return p && an.delta != null && an.delta < -0.5 && an.reliable;
       case 'pending': return !p && !supplierOut(r);
       case 'oos': return supplierOut(r);
       default: return true;
@@ -677,8 +680,7 @@
     head.innerHTML = '<tr><th class="c-idx">#</th><th class="c-name" style="text-align:left">Товар</th><th class="c-our">Наша</th>' +
       '<th class="c-delta">Δ до мін.<span class="th-sub">лише надійні збіги</span></th>' +
       '<th class="c-range">Ринок<span class="th-sub">мін · наша ◆ · макс</span></th>' +
-      '<th class="c-competitors" style="text-align:left">Конкуренти<span class="th-sub">лише де знайдено товар</span></th>' +
-      '<th class="c-pos">Позиція</th></tr>';
+      '<th class="c-competitors" style="text-align:left">Конкуренти<span class="th-sub">лише де знайдено товар</span></th></tr>';
     var html = '';
     var shown = 0;
     sortedIndexes().forEach(function (i) {

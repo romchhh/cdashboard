@@ -31,11 +31,11 @@ BRANDS_DIR = DATA_DIR / "brands"
 REPORT_XLSX = DATA_DIR / "price_report.xlsx"
 JOBS_DIR = DATA_DIR / "jobs"
 JOB_LOG = JOBS_DIR / "job.log"
-# Увімкнені бренди оновлюються не рідше ніж раз на 10 днів.
-CYCLE_DAYS = 10
+# Увімкнені бренди оновлюються не рідше ніж раз на 7 днів.
+CYCLE_DAYS = 7
 CATCHUP_DAYS = 5
 KYIV_TZ = ZoneInfo("Europe/Kiev")
-# Автопарсинг у будні (Київ): черга з 01:00 і далі весь день до 22:00.
+# Автопарсинг щодня (Київ): черга з 01:00 і далі до 22:00.
 ROTATION_NIGHT_START_HOUR = 1   # з 01:00 — черга і доробка
 ROTATION_NIGHT_END_HOUR = 22    # до 22:00 (не включно), включно з днем
 ROTATION_QUEUE_HOUR = 1
@@ -70,7 +70,7 @@ _LIVE_FLUSH_INTERVAL = 1.25
 _JOB_LOG_MAX_BYTES = 2_000_000
 
 def _parse_sku_workers(settings: dict | None) -> int:
-    """Чотири товари паралельно. Вісім одразу забивають одні й ті самі магазини, і жоден товар не закривається."""
+    """Кілька товарів одночасно. 4 — стеля: далі ті самі магазини лише таймаутять."""
     try:
         raw = int((settings or {}).get("sku_workers") or 4)
     except (TypeError, ValueError):
@@ -79,7 +79,7 @@ def _parse_sku_workers(settings: dict | None) -> int:
 
 
 _DEFAULT_SETTINGS = {
-    "sku_workers": 8,
+    "sku_workers": 4,
     "price_low_ratio": 0.45,
     "price_high_ratio": 2.2,
     "at_market_pct": 3.0,
@@ -90,7 +90,8 @@ _DEFAULT_SETTINGS = {
 }
 
 # Канали з CF/капчею — за замовчуванням не парсимо (можна знову увімкнути в /parser/settings).
-DEFAULT_DISABLED_SITES = frozenset({"Notino", "ByBeauty", "Pleka", "Makoko", "Ptashuni", "Skinkits"})
+# Pleka дає багато збігів — лишаємо в ротації. Notino/слабкі вітрини — за замовчуванням вимкнені.
+DEFAULT_DISABLED_SITES = frozenset({"Notino", "ByBeauty", "Makoko", "Ptashuni", "Skinkits"})
 SITE_BLOCK_HINTS = {
     "Notino": "Cloudflare",
     "ByBeauty": "перевірка безпеки",
@@ -953,20 +954,21 @@ PARSE_SKIP_OOS_LABEL = "не парсився — немає в наявност
 
 
 def supplier_out_of_stock(row: dict | None) -> bool:
-    """Нашого залишку немає: кількість ≤ 0 або статус «немає в наявності»."""
+    """Справді немає в Cosmy: «немає в наявності» або qty ≤ 0 без lead-time статусу.
+
+    «1-3 дні» / «в наявності» рахуємо в наявності (парсимо), навіть якщо qty=0.
+    Живі поля фіда важливіші за старий parse_skipped.
+    """
     if not isinstance(row, dict):
         return False
-    if row.get("parse_skipped") == PARSE_SKIP_OOS:
-        return True
+    from cosmyparser.catalog_report import our_product_out_of_stock
+
+    status = str(row.get("stock_status") or "").strip()
     qty = row.get("stock_qty")
-    if qty is not None and qty != "":
-        try:
-            if float(qty) <= 0:
-                return True
-        except (TypeError, ValueError):
-            pass
-    status = str(row.get("stock_status") or "").strip().lower()
-    return "немає в наявності" in status or "немає у наявності" in status
+    has_stock_signal = bool(status) or (qty is not None and qty != "")
+    if has_stock_signal:
+        return our_product_out_of_stock(row)
+    return row.get("parse_skipped") == PARSE_SKIP_OOS
 
 
 def apply_supplier_oos_skip(row: dict) -> dict:
@@ -1762,7 +1764,7 @@ def ensure_brand_excel(brand: str) -> Path | None:
 
 # Одна хвиля бренду. job не віддає слот іншому бренду, поки SKU не зібрані:
 # хвиля → пауза для магазинів → наступна хвиля того самого бренду.
-BRAND_CHUNK_SIZE = 60
+BRAND_CHUNK_SIZE = 80
 BRAND_WAVE_PAUSE_SEC = 3.0
 BRAND_JOB_BUDGET_SEC = 100 * 60
 _DEAD_SHOP_STATUSES = frozenset({"unavailable", "error"})
@@ -3582,7 +3584,7 @@ def _kyiv_moment(now: datetime | None = None) -> datetime:
 
 
 def is_weekend_kyiv(now: datetime | None = None) -> bool:
-    """Субота/неділя за Києвом — автопарсинг вимкнено."""
+    """Субота/неділя за Києвом (для підписів у UI; автопарсинг уже не блокує)."""
     return _kyiv_moment(now).weekday() >= 5
 
 
@@ -3593,8 +3595,8 @@ def in_rotation_night(now: datetime | None = None) -> bool:
 
 
 def parser_auto_rotation_allowed(now: datetime | None = None) -> bool:
-    """Автопарсинг: вікно 01:00–22:00 у будні (пн–пт), включно з днем."""
-    return in_rotation_night(now) and not is_weekend_kyiv(now)
+    """Автопарсинг: вікно 01:00–22:00 щодня (включно з вихідними) — більше брендів/тиждень."""
+    return in_rotation_night(now)
 
 
 def _next_weekday_on_or_after(day: date) -> date:
@@ -3624,7 +3626,7 @@ def _parse_parsed_day(value: str | None) -> date | None:
 
 
 def refresh_age_limit(day: date) -> int:
-    """П’ятниця забирає бренди, які за вихідні перетнуть 10 днів."""
+    """П’ятниця забирає бренди, які за вихідні перетнуть CYCLE_DAYS."""
     if day.weekday() == 4:
         return max(1, CYCLE_DAYS - 2)
     return CYCLE_DAYS
@@ -3833,12 +3835,9 @@ def next_rotation_info(
         elif night and built_today and not pending:
             target_day = today + timedelta(days=1)
         elif not night:
-            target_day = _next_weekday_on_or_after(today + timedelta(days=1))
+            target_day = today + timedelta(days=1)
         else:
             target_day = today
-        if weekend and not auto_allowed:
-            target_day = _next_weekday_on_or_after(today + timedelta(days=1))
-        target_day = _next_weekday_on_or_after(target_day)
         at = night_start_on(target_day)
         if moment >= at and target_day == today and not built_today:
             at = moment
@@ -4267,7 +4266,7 @@ def _trim_job_log() -> None:
 
 
 def _requeue_failed_night_brand(state: dict, job: dict) -> dict:
-    """Якщо нічний бренд упав після старту — один повтор у черзі (не чекати 10 днів)."""
+    """Якщо нічний бренд упав після старту — один повтор у черзі (не чекати повний цикл)."""
     current = (state.get("current") or "").strip()
     if not current:
         return state
@@ -4434,7 +4433,7 @@ def _maybe_start_catchup(state: dict, names: list[str]) -> str | None:
 
 
 def advance_parser_rotation() -> dict:
-    """Будні 01:00–22:00: черга дня і один бренд, коли парсер вільний."""
+    """Щодня 01:00–22:00: черга дня і один бренд, коли парсер вільний."""
     try:
         return _advance_parser_rotation_locked()
     except Exception as exc:
@@ -4454,11 +4453,6 @@ def _advance_parser_rotation_locked() -> dict:
     with _ROTATION_LOCK:
         state = _load_rotation()
         now = _kyiv_now()
-        if is_weekend_kyiv(now):
-            return {
-                "action": "weekend",
-                "next": next_rotation_info(state=state, now=now).get("next"),
-            }
         if not in_rotation_night(now):
             return {
                 "action": "daytime",

@@ -53,11 +53,45 @@ SITE_NAMES = [site.name for site in SITES]
 PARSE_SKIP_OOS = "out_of_stock"
 PARSE_SKIP_OOS_LABEL = "не парсився — немає в наявності"
 
+# «1-3 дні» / «2–5 днів» — легко з постачальника: для парсера це в наявності.
+_SELLABLE_LEAD_TIME_RE = re.compile(
+    r"(?:\d+\s*[-–—]\s*\d+\s*дн)|(?:\b\d+\s*дн)|(?:\d+\s*[-–—]\s*\d+\s*day)|(?:\b\d+\s*days?\b)",
+    re.I,
+)
+
+
+def _stock_status_unavailable(status: str) -> bool:
+    s = (status or "").strip().lower()
+    return (
+        "немає в наявності" in s
+        or "немає у наявності" in s
+        or "нет в наличии" in s
+        or "out of stock" in s
+    )
+
+
+def _stock_status_sellable(status: str) -> bool:
+    """В наявності на складі або короткий lead-time від постачальника (1–3 дні тощо)."""
+    s = (status or "").strip().lower()
+    if not s or _stock_status_unavailable(s):
+        return False
+    if "в наявності" in s or "у наявності" in s or "in stock" in s:
+        return True
+    return bool(_SELLABLE_LEAD_TIME_RE.search(s))
+
 
 def our_product_out_of_stock(row: dict | None) -> bool:
-    """Немає нашого залишку (фід Cosmy / Діловод): qty ≤ 0 або статус «немає в наявності»."""
+    """Справді немає: статус «немає в наявності» або qty ≤ 0 без sellable-статусу.
+
+    «1-3 дні» / «в наявності» — парсимо навіть при qty=0 (легко з постачальника).
+    """
     if not isinstance(row, dict):
         return False
+    status = str(row.get("stock_status") or "")
+    if _stock_status_sellable(status):
+        return False
+    if _stock_status_unavailable(status):
+        return True
     qty = row.get("stock_qty")
     if qty is not None and qty != "":
         try:
@@ -65,8 +99,7 @@ def our_product_out_of_stock(row: dict | None) -> bool:
                 return True
         except (TypeError, ValueError):
             pass
-    status = str(row.get("stock_status") or "").strip().lower()
-    return "немає в наявності" in status or "немає у наявності" in status
+    return False
 
 
 def build_oos_skip_row(product: dict) -> dict:
@@ -192,11 +225,12 @@ def _merge_partial_stored(
     return merged
 
 SKU_WORKERS = 4
-# Усередині чанка бренду: пачки SKU паралельно. Раніше BATCH_PARALLEL=2
-# робив ~2 хв/товар × 64 магазини → години на один бренд.
-BATCH_SIZE = 24
-BATCH_PARALLEL = 6
-BATCH_PAUSE_SEC = 1.5
+# Кілька товарів одночасно, але не натовпом: 4 SKU × 5 сайтів.
+# Більше SKU б’є в ті самі пріоритетні магазини і всі чекають таймаут.
+BATCH_SIZE = 16
+BATCH_PARALLEL = 4
+BATCH_PAUSE_SEC = 0.4
+SKU_STAGGER_SEC = 0.35
 # Ціна конкурента поза цим діапазоном відносно нашої — майже завжди інший товар/фасовка.
 # 2× (типовий промах Krasota/набори) має бути odd_price, не «збіг».
 # Реальний розкид роздріб/салон; ×2+ майже завжди інша фасовка або битий збіг (Krasota «Пошук»).
@@ -881,6 +915,10 @@ def run_catalog(
             "misses": [],
         })
         try:
+            # Зсув старту, щоб 4 SKU не вдарили в один хост в одну мілісекунду.
+            stagger = (idx % max(1, int(SKU_WORKERS or 1))) * float(SKU_STAGGER_SEC)
+            if stagger:
+                time.sleep(stagger)
             set_search_feed_model(product.get("model"))
             payload = search_all(
                 product["query"],
