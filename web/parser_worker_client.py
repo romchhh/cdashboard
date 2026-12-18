@@ -318,6 +318,7 @@ def start_catalog_job(
     products: list[dict],
     settings: dict | None = None,
     brand: str | None = None,
+    prior: dict | None = None,
     base_url: str | None = None,
 ) -> str:
     """Старт catalog на worker → job_id. Скрейп триває навіть якщо клієнт відвалиться."""
@@ -334,6 +335,7 @@ def start_catalog_job(
                     "products": products,
                     "settings": settings or {},
                     "brand": brand,
+                    "prior": prior or {},
                 },
                 timeout=_START_TIMEOUT,
             )
@@ -506,12 +508,19 @@ def run_catalog_on_worker(
     products: list[dict],
     settings: dict | None = None,
     brand: str | None = None,
+    prior: dict | None = None,
     on_progress: Callable[[dict], None] | None = None,
     on_started: Callable[[str], None] | None = None,
     poll_interval: float = 1.2,
     base_url: str | None = None,
 ) -> dict:
-    job_id = start_catalog_job(products=products, settings=settings, brand=brand, base_url=base_url)
+    job_id = start_catalog_job(
+        products=products,
+        settings=settings,
+        brand=brand,
+        prior=prior,
+        base_url=base_url,
+    )
     if on_started:
         on_started(job_id)
     return poll_catalog_job(

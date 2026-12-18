@@ -383,6 +383,7 @@ def start_catalog_job(
     products: list[dict],
     settings: dict | None = None,
     brand: str | None = None,
+    prior: dict | None = None,
 ) -> str:
     if len(products) > config.MAX_CATALOG_PRODUCTS:
         raise RuntimeError(
@@ -416,14 +417,20 @@ def start_catalog_job(
         _persist_snapshot(_JOBS[job_id])
     threading.Thread(
         target=_run_catalog,
-        args=(job_id, products, _cap_workers(settings or {}), brand),
+        args=(job_id, products, _cap_workers(settings or {}), brand, prior),
         name=f"parse-{job_id}",
         daemon=True,
     ).start()
     return job_id
 
 
-def _run_catalog(job_id: str, products: list[dict], settings: dict, brand: str | None) -> None:
+def _run_catalog(
+    job_id: str,
+    products: list[dict],
+    settings: dict,
+    brand: str | None,
+    prior: dict | None = None,
+) -> None:
     acquired = _SCRAPE_GATE.acquire(timeout=float(config.SCRAPE_GATE_WAIT_SEC))
     if not acquired:
         _update(job_id, state="error", phase="error", error="Worker зайнятий іншим scrape")
@@ -474,6 +481,7 @@ def _run_catalog(job_id: str, products: list[dict], settings: dict, brand: str |
                 catalog=products,
                 write_excel_file=False,
                 report_scope=f"worker_{job_id}",
+                prior=prior,
             )
         rows = [_slim_row(r) for r in (report.get("rows") or []) if isinstance(r, dict)]
         _update(

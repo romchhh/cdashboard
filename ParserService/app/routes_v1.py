@@ -79,10 +79,14 @@ async def parse_catalog(payload: dict[str, Any]):
         return JSONResponse({"error": "products: непорожній список обовʼязковий"}, status_code=400)
     try:
         bootstrap.require_engine()
+        prior = payload.get("prior")
+        if prior is not None and not isinstance(prior, dict):
+            return JSONResponse({"error": "prior: очікується обʼєкт"}, status_code=400)
         job_id = jobs.start_catalog_job(
             products=products,
             settings=payload.get("settings"),
             brand=(payload.get("brand") or None),
+            prior=prior,
         )
         return JSONResponse({"job_id": job_id, "state": "running", "total": len(products)}, status_code=202)
     except Exception as exc:

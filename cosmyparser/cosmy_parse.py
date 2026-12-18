@@ -1591,13 +1591,17 @@ def _note_search_yield(host: str, found: bool) -> int:
         return streak
 
 
-def release_host_pressure() -> None:
-    """Зняти паузу, «завис» і пропуски. Cookie і прогрів лишаються — інакше наступна пачка знову ловить 403."""
+def release_host_pressure(*, keep_hung: bool = False) -> None:
+    """Зняти паузу і пропуски. Cookie і прогрів лишаються — інакше наступна пачка знову ловить 403.
+
+    keep_hung: у межах одного бренду магазин, який уже завис, не питаємо знову.
+    """
     with _HTTP_LOCK:
         _HOST_FAILS.clear()
         _HOST_DOWN_UNTIL.clear()
         _HOST_NOTE.clear()
-    reset_hung_sites()
+    if not keep_hung:
+        reset_hung_sites()
     reset_site_strikes()
 
 
@@ -6087,6 +6091,42 @@ def _search_one_site_body(
     return {"site": site.name, "status": "ok", **merged}
 
 
+def refresh_known_product(
+    site: SiteConfig,
+    url: str,
+    query: str,
+    our_price: Optional[float] = None,
+) -> Optional[dict]:
+    """Оновити ціну з уже відомої картки. None — картка зникла або це вже не той товар."""
+    del our_price
+    href = (url or "").strip()
+    if not href or _is_search_or_listing_url(href):
+        return None
+    try:
+        product = extract_product_from_page(href, query=query)
+    except Exception:
+        return None
+    if not product:
+        return None
+    title = product.get("title") or ""
+    page_url = product.get("url") or href
+    if not brand_matches(query, title, page_url):
+        return None
+    product = dict(product)
+    product["url"] = page_url
+    product["match"] = candidate_score(query, product)
+    if float(product.get("match") or 0) < _match_threshold(site, query, product):
+        return None
+    price = valid_price(product.get("price"))
+    if price is None and product.get("in_stock") is not False:
+        return None
+    product["price"] = price
+    if product.get("in_stock") is False:
+        product["price_note"] = product.get("price_note") or "немає в наявності"
+    product["options"] = [serialize_option(opt) for opt in dedupe_options(product.get("options") or [])]
+    return {"site": site.name, "status": "ok", **product}
+
+
 def market_summary(results: list, our_price: Optional[float] = None) -> dict:
     priced = []
     for row in results:
@@ -6163,6 +6203,14 @@ _HUNG_LOCK = threading.Lock()
 def reset_hung_sites() -> None:
     with _HUNG_LOCK:
         _HUNG_SITES.clear()
+
+
+def clear_hung_site(name: str) -> None:
+    """Зняти «завис» лише з магазину, який на сусідньому товарі вже відповів."""
+    if not name:
+        return
+    with _HUNG_LOCK:
+        _HUNG_SITES.discard(name)
 
 
 def _site_is_hung(name: str) -> bool:

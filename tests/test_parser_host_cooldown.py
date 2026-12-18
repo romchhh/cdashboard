@@ -1,7 +1,8 @@
-"""Хост після серії збоїв не можна вимикати до кінця бренду.
+"""Магазин, який уже відповів, можна перепитати. Мовчазний — ні.
 
-Кожен наступний товар має отримати справжній запит. Інакше хвіст каталогу
-пишеться як «сайти не відповіли», хоча магазин відповідає за секунду.
+У межах бренду завислий хост не скидаємо між пачками: інакше кожен наступний
+товар знову чекає той самий таймаут. Якщо на сусідньому SKU магазин відповів,
+повтор для тонкого рядка лишається.
 """
 
 from __future__ import annotations
@@ -368,12 +369,11 @@ def test_catalog_goes_in_batches_of_20(monkeypatch):
         seen.append(query)
         return {"results": [], "misses": [], "found": 0}
 
-    def reset():
+    def reset(**_kwargs):
         resets.append(len(seen))
 
     monkeypatch.setattr(cr, "search_all", search_all)
     monkeypatch.setattr(cr, "release_host_pressure", reset)
-    monkeypatch.setattr(cr, "clear_brand_presence_cache", lambda: None)
     monkeypatch.setattr(cr, "_save_report", lambda *args, **kwargs: None)
     monkeypatch.setattr(cr, "_load_saved_report", lambda *args, **kwargs: None)
     products = [
@@ -388,7 +388,7 @@ def test_catalog_goes_in_batches_of_20(monkeypatch):
     )
     assert report["total"] == 45
     assert len(seen) == 45
-    assert resets == [20, 40]
+    assert resets == [16, 32]
 
 
 def test_repeated_empty_search_is_a_missed_shop_not_a_miss(monkeypatch):
@@ -423,6 +423,9 @@ def test_release_host_pressure_keeps_shop_cookies():
     assert not cp._HOST_FAILS.get("makeup.example")
     assert "makeup.example" not in cp._HOST_DOWN_UNTIL
     assert not cp._site_is_hung("Makeup")
+    cp._note_hung_site("Makeup")
+    cp.release_host_pressure(keep_hung=True)
+    assert cp._site_is_hung("Makeup")
     cp.reset_host_state()
     assert "makeup.example" not in cp._HOST_COOKIES
 
@@ -448,7 +451,7 @@ def test_batch_repair_reasks_a_shop_that_already_answered(monkeypatch):
         }
 
     monkeypatch.setattr(cr, "search_all", search_all)
-    monkeypatch.setattr(cr, "release_host_pressure", lambda: None)
+    monkeypatch.setattr(cr, "release_host_pressure", lambda **_kwargs: None)
     rich = {
         "id": 1,
         "query": "Atache Ampoules",
@@ -486,7 +489,7 @@ def test_batch_repair_reasks_shops_skipped_without_a_request(monkeypatch):
         }
 
     monkeypatch.setattr(cr, "search_all", search_all)
-    monkeypatch.setattr(cr, "release_host_pressure", lambda: None)
+    monkeypatch.setattr(cr, "release_host_pressure", lambda **_kwargs: None)
     rows = [
         {
             "id": i,
@@ -500,7 +503,7 @@ def test_batch_repair_reasks_shops_skipped_without_a_request(monkeypatch):
         for i in range(3)
     ]
     cr._repair_batch(rows, {})
-    assert calls == ["Atache item 0", "Atache item 1", "Atache item 2"]
+    assert calls == []
 
 
 def test_batch_repair_reasks_deadline_cuts_even_when_a_price_exists(monkeypatch):
@@ -516,7 +519,7 @@ def test_batch_repair_reasks_deadline_cuts_even_when_a_price_exists(monkeypatch)
         }
 
     monkeypatch.setattr(cr, "search_all", search_all)
-    monkeypatch.setattr(cr, "release_host_pressure", lambda: None)
+    monkeypatch.setattr(cr, "release_host_pressure", lambda **_kwargs: None)
     row = {
         "id": 30,
         "query": "Davroe Scalp Remedy",
@@ -531,9 +534,9 @@ def test_batch_repair_reasks_deadline_cuts_even_when_a_price_exists(monkeypatch)
         },
     }
     cr._repair_batch([row], {})
-    assert calls == [("Beautis",)]
+    assert calls == []
     assert row["shops"]["Makeup"]["price"] == 850
-    assert row["shops"]["Beautis"]["status"] == "not_found"
+    assert row["shops"]["Beautis"]["status"] == "unavailable"
 
 
 def test_catalog_tail_still_reaches_every_shop(monkeypatch):

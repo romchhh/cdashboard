@@ -2301,6 +2301,49 @@ def brand_still_has_unfinished(brand: str, items: list[dict], report: dict | Non
     )
 
 
+_PRIOR_POSITIVE = frozenset({"match", "low_match", "other_volume", "odd_price", "out_of_stock"})
+_PRIOR_DEAD = frozenset({"unavailable", "error"})
+_PRIOR_URL_STATUSES = frozenset({"match", "low_match", "other_volume", "odd_price", "out_of_stock"})
+
+
+def build_prior_shop_map(report: dict | None) -> dict:
+    """Попередній звіт бренду для worker: ролі магазинів і відомі URL. Без імпорту catalog_report."""
+    roles: dict[str, str] = {}
+    urls: dict[str, dict[str, str]] = {}
+    by_site: dict[str, list] = {}
+    for row in (report or {}).get("rows") or []:
+        if not isinstance(row, dict) or row.get("parse_skipped"):
+            continue
+        pid = row.get("id")
+        if pid is None:
+            pid = row.get("product_id")
+        for site, info in (row.get("shops") or {}).items():
+            info = info or {}
+            by_site.setdefault(site, []).append(info.get("status"))
+            href = (info.get("url") or "").strip()
+            if pid is not None and href and info.get("status") in _PRIOR_URL_STATUSES:
+                urls.setdefault(str(pid), {})[site] = href
+    for site, statuses in by_site.items():
+        if any(status in _PRIOR_POSITIVE for status in statuses):
+            roles[site] = "carry"
+        elif statuses and all(status == "no_brand" for status in statuses):
+            roles[site] = "absent"
+        elif statuses and all(status in _PRIOR_DEAD for status in statuses):
+            roles[site] = "dead"
+        elif statuses and all(status in ("not_found", "no_brand") for status in statuses):
+            roles[site] = "empty"
+        else:
+            roles[site] = "unknown"
+    return {"roles": roles, "urls": urls}
+
+
+def prior_shop_map_for_parse(brand: str | None) -> dict:
+    report = load_brand_report(brand) if brand else store.load_report(store.FULL_SCOPE)
+    if not isinstance(report, dict):
+        return {"roles": {}, "urls": {}}
+    return build_prior_shop_map(report)
+
+
 def load_brand_report(brand: str) -> dict | None:
     data = store.load_report(brand_slug(brand))
     if isinstance(data, dict) and data.get("rows"):
@@ -3526,6 +3569,7 @@ def _run_report_job(
                             products=job_catalog,
                             settings={**settings, "sku_workers": _parse_sku_workers(settings)},
                             brand=brand,
+                            prior=prior_shop_map_for_parse(brand),
                             on_progress=progress_remote,
                             on_started=on_started,
                             base_url=lane_url,

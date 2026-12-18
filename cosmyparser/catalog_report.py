@@ -27,8 +27,12 @@ from openpyxl.utils import get_column_letter
 
 from cosmy_parse import (
     SITES,
+    CATALOG_ENOUGH_MATCHES,
     HUNG_SITE_REASON,
     PRIORITY_SITES,
+    SITE_SEARCH_WORKERS,
+    cached_brand_presence,
+    clear_hung_site,
     clear_http_memory_cache,
     release_host_pressure,
     ensure_brand_in_query,
@@ -39,6 +43,7 @@ from cosmy_parse import (
     VOLUME_RE,
     market_summary,
     normalize_text,
+    refresh_known_product,
     search_all,
     url_volume_text,
     set_search_feed_model,
@@ -531,11 +536,184 @@ def _retry_row(row: dict, sites: list, samples: tuple) -> None:
     row.update(rebuilt)
 
 
-def _repair_batch(batch_rows: list, samples_by_brand: dict, on_row=None) -> None:
-    """Після пачки тихо перепитати магазини, які на сусідніх товарах уже відповіли.
+_PRIOR_POSITIVE = frozenset({"match", "low_match", "other_volume", "odd_price", "out_of_stock"})
+_PRIOR_DEAD = frozenset({"unavailable", "error"})
+_PRIOR_URL_STATUSES = frozenset({"match", "low_match", "other_volume", "odd_price", "out_of_stock"})
+_DEAD_SHOP_REASON = "магазин не відповів на старті бренду"
+_ABSENT_SHOP_REASON = "бренду немає в асортименті магазину"
 
-    Пропуск «завис / пропущено» — це не відповідь. Такі магазини питаємо ще раз,
-    інакше решта пачки лишається без ціни, хоча сайт живий.
+
+def build_prior_shop_map(report: Optional[dict]) -> dict:
+    """Карта попереднього звіту бренду: ролі магазинів і відомі URL товарів."""
+    roles: dict[str, str] = {}
+    urls: dict[str, dict[str, str]] = {}
+    by_site: dict[str, list] = {}
+    for row in (report or {}).get("rows") or []:
+        if not isinstance(row, dict) or row.get("parse_skipped"):
+            continue
+        pid = row.get("id")
+        if pid is None:
+            pid = row.get("product_id")
+        for site, info in (row.get("shops") or {}).items():
+            info = info or {}
+            by_site.setdefault(site, []).append(info.get("status"))
+            href = (info.get("url") or "").strip()
+            if (
+                pid is not None
+                and href
+                and info.get("status") in _PRIOR_URL_STATUSES
+            ):
+                urls.setdefault(str(pid), {})[site] = href
+    for site, statuses in by_site.items():
+        if any(status in _PRIOR_POSITIVE for status in statuses):
+            roles[site] = "carry"
+        elif statuses and all(status == "no_brand" for status in statuses):
+            roles[site] = "absent"
+        elif statuses and all(status in _PRIOR_DEAD for status in statuses):
+            roles[site] = "dead"
+        elif statuses and all(status in ("not_found", "no_brand") for status in statuses):
+            roles[site] = "empty"
+        else:
+            roles[site] = "unknown"
+    return {"roles": roles, "urls": urls}
+
+
+def _enabled_catalog_sites() -> list:
+    return list(SITES)
+
+
+def prepare_brand_shops(prior: Optional[dict], catalog: list) -> dict:
+    """Один раз на бренд: підтвердити відсутні й мовчазні магазини, решту лишити в пошуку."""
+    prior = prior or {}
+    roles = dict(prior.get("roles") or {})
+    urls = prior.get("urls") or {}
+    skip_absent: set[str] = set()
+    skip_dead: set[str] = set()
+    query = ""
+    for product in catalog or []:
+        query = product.get("query") or ""
+        if query:
+            break
+    probe_sites = [
+        site for site in _enabled_catalog_sites()
+        if roles.get(site.name) in ("absent", "empty", "dead")
+    ]
+    if query and probe_sites:
+        workers = max(1, min(len(probe_sites), int(SITE_SEARCH_WORKERS or 5)))
+
+        def probe(site):
+            try:
+                return site.name, site_carries_brand(site, query)
+            except Exception:
+                return site.name, None
+
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            probed = dict(pool.map(probe, probe_sites))
+        for site in probe_sites:
+            role = roles.get(site.name)
+            carries = probed.get(site.name)
+            if carries is True:
+                roles[site.name] = "carry"
+                continue
+            if carries is False:
+                skip_absent.add(site.name)
+                roles[site.name] = "absent"
+                continue
+            # None: пошук ненадійний. no_brand на всіх SKU минулого звіту — достатня підстава
+            # не ганяти кожен товар. not_found-only так не відсікаємо: бренд міг бути, товару не було.
+            if role == "absent":
+                skip_absent.add(site.name)
+            elif role == "dead":
+                skip_dead.add(site.name)
+    return {
+        "roles": roles,
+        "urls": urls,
+        "skip_absent": skip_absent,
+        "skip_dead": skip_dead,
+    }
+
+
+def search_catalog_product(
+    product: dict,
+    samples: tuple = (),
+    on_site=None,
+    plan: Optional[dict] = None,
+) -> dict:
+    """Пошук одного SKU: відомі картки оновлюємо, зайві магазини не питаємо."""
+    query = product.get("query") or ""
+    our_price = product.get("our_price")
+    plan = plan or {}
+    skip_absent = set(plan.get("skip_absent") or ())
+    skip_dead = set(plan.get("skip_dead") or ())
+    pid = product.get("id")
+    if pid is None:
+        pid = product.get("product_id")
+    known_urls = ((plan.get("urls") or {}).get(str(pid)) or {}) if pid is not None else {}
+
+    results: list[dict] = []
+    misses: list[dict] = []
+
+    def emit(item: dict) -> None:
+        if item.get("status") == "ok":
+            results.append(item)
+        else:
+            misses.append(item)
+        if on_site is None:
+            return
+        on_site(item)
+
+    search_names: list[str] = []
+    for site in _enabled_catalog_sites():
+        name = site.name
+        if name in skip_dead:
+            emit({"site": name, "status": "unavailable", "reason": _DEAD_SHOP_REASON})
+            continue
+        if name in skip_absent or cached_brand_presence(name, query) is False:
+            emit({"site": name, "status": "no_brand", "reason": _ABSENT_SHOP_REASON})
+            continue
+        href = known_urls.get(name)
+        if href:
+            hit = refresh_known_product(site, href, query, our_price)
+            if hit:
+                emit(hit)
+                continue
+        search_names.append(name)
+
+    enough = int(CATALOG_ENOUGH_MATCHES or 0)
+    if enough and len(results) >= enough:
+        for name in search_names:
+            emit({
+                "site": name,
+                "status": "unavailable",
+                "reason": "достатньо збігів",
+            })
+        search_names = []
+
+    if search_names:
+        payload = search_all(
+            query,
+            our_price=our_price,
+            samples=samples,
+            on_site=on_site,
+            catalog=True,
+            site_names=tuple(search_names),
+        )
+        results.extend(payload.get("results") or [])
+        misses.extend(payload.get("misses") or [])
+    merged = {
+        "query": query,
+        "our_price": our_price,
+        "results": results,
+        "misses": misses,
+    }
+    merged.update(market_summary(results, our_price))
+    return merged
+
+
+def _repair_batch(batch_rows: list, samples_by_brand: dict, on_row=None) -> None:
+    """Після пачки перепитати лише магазини, які на сусідніх товарах уже відповіли.
+
+    Магазин, який у цій пачці так і не відповів, більше не чіпаємо.
     """
     present = [row for row in batch_rows if row and row.get("shops")]
     if not present:
@@ -549,22 +727,13 @@ def _repair_batch(batch_rows: list, samples_by_brand: dict, on_row=None) -> None
     thin = [row for row in present if int(row.get("found") or 0) < _RETRY_UNTIL_MATCHES]
 
     real_queue: list[tuple] = []
-    skipped_by_row: dict[int, list] = {}
-    for row in present:
-        skipped = [
-            site
-            for site, info in (row.get("shops") or {}).items()
-            if _skipped_without_request(info)
-        ]
-        if skipped:
-            skipped.sort(key=_site_rank)
-            skipped_by_row[id(row)] = skipped[:_RETRY_PER_ROW]
     for row in thin:
         for site, info in (row.get("shops") or {}).items():
-            if _skipped_without_request(info) or not _shop_needs_retry(info):
+            if site not in alive:
                 continue
-            if site in alive:
-                real_queue.append((id(row), row, site))
+            if not (_skipped_without_request(info) or _shop_needs_retry(info)):
+                continue
+            real_queue.append((id(row), row, site))
 
     real_queue = trim_retry_queue(real_queue, len(present))
     sites_for: dict[int, list] = {}
@@ -577,24 +746,15 @@ def _repair_batch(batch_rows: list, samples_by_brand: dict, on_row=None) -> None
         bucket = sites_for[key]
         if site not in bucket and len(bucket) < _RETRY_PER_ROW:
             bucket.append(site)
-    for row in present:
-        extra = skipped_by_row.get(id(row)) or []
-        if not extra:
-            continue
-        key = id(row)
-        bucket = sites_for.setdefault(key, [])
-        if row not in order:
-            order.append(row)
-        for site in extra:
-            if site not in bucket and len(bucket) < _RETRY_PER_ROW:
-                bucket.append(site)
 
     planned = [(row, sites_for[id(row)]) for row in order if sites_for.get(id(row))]
     if not planned:
         return
-    release_host_pressure()
+    release_host_pressure(keep_hung=True)
     for row, sites in planned:
         sites.sort(key=_site_rank)
+        for site in sites:
+            clear_hung_site(site)
         brand = extract_brand(row.get("query") or "")
         _retry_row(row, sites[:_RETRY_PER_ROW], samples_by_brand.get(brand, ()))
         if on_row:
@@ -797,6 +957,7 @@ def run_catalog(
     write_excel_file: bool = True,
     catalog: Optional[list] = None,
     report_scope: Optional[str] = None,
+    prior: Optional[dict] = None,
 ) -> dict:
     catalog = list(catalog) if catalog is not None else load_catalog()
     if ids:
@@ -837,6 +998,12 @@ def run_catalog(
     # Presence (site×brand) лишається на процес: хвилі одного бренду не перепитують
     # десятки no_brand. Повний скид — на старті job у parser_service.
     clear_http_memory_cache()
+    if prior is None and scope and not str(scope).startswith("worker_"):
+        prior = build_prior_shop_map(_load_saved_report(scope))
+    elif prior and "roles" not in prior:
+        prior = build_prior_shop_map(prior)
+    _beat("products", "перевіряю магазини…")
+    shop_plan = prepare_brand_shops(prior, catalog)
     _beat("products", "починаю товари…")
 
     rows = [None] * total
@@ -920,12 +1087,11 @@ def run_catalog(
             if stagger:
                 time.sleep(stagger)
             set_search_feed_model(product.get("model"))
-            payload = search_all(
-                product["query"],
-                our_price=product.get("our_price"),
+            payload = search_catalog_product(
+                product,
                 samples=samples_by_brand.get(brand, ()),
                 on_site=on_site,
-                catalog=True,
+                plan=shop_plan,
             )
             return idx, _live_row(product, payload, partial=False)
         except CatalogRunCancelled:
@@ -951,7 +1117,8 @@ def run_catalog(
             if run_cancelled:
                 break
             if batch_start:
-                release_host_pressure()
+                # Завислий магазин лишається пропущеним до кінця бренду.
+                release_host_pressure(keep_hung=True)
                 time.sleep(BATCH_PAUSE_SEC)
             batch = list(enumerate(catalog[batch_start:batch_start + BATCH_SIZE], batch_start))
             with ThreadPoolExecutor(max_workers=parallel) as pool:
