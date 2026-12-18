@@ -1294,6 +1294,141 @@ SITES = [
         card_link="a[href*='/products/'], a[href]",
         card_image="img",
     ),
+    # Магазини під бренди, де в поточних сайтах майже немає збігів.
+    SiteConfig(
+        name="HAIR",
+        base_url="https://hair.com.ua",
+        kind="cards",
+        listing_only=True,
+        search_url_patterns=["https://hair.com.ua/katalog/search/?q={q}"],
+        card_selector="div.catalogCard",
+        card_title=".catalogCard-title",
+        card_price=".catalogCard-price",
+        card_link=".catalogCard-title a",
+        card_image="img.catalogCard-img",
+    ),
+    SiteConfig(
+        name="JOJOBA",
+        base_url="https://jojoba.com.ua",
+        kind="cards",
+        listing_only=True,
+        search_url_patterns=["https://jojoba.com.ua/katalog/search/?q={q}"],
+        card_selector="div.catalogCard",
+        card_title=".catalogCard-title",
+        card_price=".catalogCard-price",
+        card_link=".catalogCard-title a",
+        card_image="img.catalogCard-img",
+    ),
+    SiteConfig(
+        name="Mikas",
+        base_url="https://mikas.com.ua",
+        kind="cards",
+        listing_only=True,
+        search_url_patterns=["https://mikas.com.ua/katalog/search/?q={q}"],
+        card_selector="div.catalogCard",
+        card_title=".catalogCard-title",
+        card_price=".catalogCard-price",
+        card_link=".catalogCard-title a",
+        card_image="img.catalogCard-img",
+    ),
+    SiteConfig(
+        name="KoreYana",
+        base_url="https://koreyana.com.ua",
+        kind="cards",
+        listing_only=True,
+        search_url_patterns=["https://koreyana.com.ua/catalog/search/?q={q}"],
+        card_selector="div.catalogCard",
+        card_title=".catalogCard-title",
+        card_price=".catalogCard-price",
+        card_link=".catalogCard-title a",
+        card_image="img.catalogCard-img",
+    ),
+    SiteConfig(
+        name="N.COSMETICS",
+        base_url="https://ncosmetics.com.ua",
+        kind="cards",
+        listing_only=True,
+        search_url_patterns=["https://ncosmetics.com.ua/katalog/search/?q={q}"],
+        card_selector="div.catalogCard",
+        card_title=".catalogCard-title",
+        card_price=".catalogCard-price",
+        card_link=".catalogCard-title a",
+        card_image="img.catalogCard-img",
+    ),
+    SiteConfig(
+        name="SISTERS",
+        base_url="https://sisters.co.ua",
+        kind="cards",
+        listing_only=True,
+        search_url_patterns=["https://sisters.co.ua/product/search?keyword={q}"],
+        card_selector=".product-card",
+        card_title=".product-card__title, .product-card__description",
+        card_price=".product-card__price-current",
+        card_link="a.product-card__title-link",
+        card_image="img",
+    ),
+    SiteConfig(
+        name="Poplook",
+        base_url="https://poplook.com.ua",
+        kind="cards",
+        listing_only=True,
+        search_url_patterns=["https://poplook.com.ua/poshuk/?search={q}"],
+        card_selector="div.card-product.style-2",
+        card_title="a.title",
+        card_price=".price",
+        card_link="a.title",
+        card_image="img",
+    ),
+    SiteConfig(
+        name="Beaut",
+        base_url="https://beaut.ua",
+        kind="cards",
+        listing_only=True,
+        api_url="https://beaut.ua/wp-json/wc/store/v1/products?search={q}&per_page=10",
+        search_url_patterns=["https://beaut.ua/?s={q}&post_type=product"],
+        card_selector="div.wd-product",
+        card_title=".wd-product-brands-links, .wd-entities-title",
+        card_price=".woocommerce-Price-amount",
+        card_link="a.wd-product-img-link",
+        card_image="img",
+        result_link_selector="a.wd-product-img-link",
+        result_href_contains="/product/",
+    ),
+    SiteConfig(
+        name="Jokosmet",
+        base_url="https://jokosmet.com.ua",
+        kind="woocommerce",
+        api_url="https://jokosmet.com.ua/wp-json/wc/store/v1/products?search={q}&per_page=10",
+        search_url_patterns=["https://jokosmet.com.ua/?s={q}&post_type=product"],
+        result_link_selector="a.woocommerce-LoopProduct-link",
+        result_href_contains="/product/",
+    ),
+    SiteConfig(
+        name="BeyondMe",
+        base_url="https://beyondme.com.ua",
+        kind="live_search",
+        api_url="https://search.edgelab.com.ua/v1/beyondme/search?q={q}",
+        search_url_patterns=["https://beyondme.com.ua/ua/search?query={q}"],
+        result_link_selector="a[href]",
+    ),
+    SiteConfig(
+        name="MEI Beauty Code",
+        base_url="https://meibeautycode.com.ua",
+        kind="live_search",
+        api_url="https://meibeautycode.com.ua/search/suggest.json?q={q}&resources[type]=product&resources[limit]=10",
+        search_url_patterns=["https://meibeautycode.com.ua/search?type=product&q={q}"],
+        result_link_selector="a[href*='/products/']",
+        result_href_contains="/products/",
+    ),
+    SiteConfig(
+        name="MyKeratin",
+        base_url="https://mkeratin.com",
+        kind="live_search",
+        api_url="https://mkeratin.com/search/suggest.json?q={q}&resources[type]=product&resources[limit]=10",
+        search_url_patterns=["https://mkeratin.com/search?type=product&q={q}"],
+        result_link_selector="a[href*='/products/']",
+        result_href_contains="/products/",
+    ),
 ]
 
 # Жорсткі маркери «немає» — по всій сторінці (без кнопок «повідомити»: вони бувають і на in-stock).
@@ -2553,7 +2688,19 @@ def find_html_search_results(site: SiteConfig, query: str, debug: bool = False) 
     return _search_results_for_query(query, found)
 
 
-def find_woocommerce_results(site: SiteConfig, query: str, debug: bool = False) -> list | None:
+def _woo_product_title(item: dict) -> str:
+    """На картці Woo бренд часто окремо від назви («CC-крем» + бренд UNICO)."""
+    name = (item.get("name") or "").strip()
+    brands = item.get("brands") or []
+    brand = ""
+    if brands and isinstance(brands[0], dict):
+        brand = (brands[0].get("name") or "").strip()
+    if brand and brand.lower() not in name.lower():
+        name = f"{brand} {name}".strip()
+    return name
+
+
+def find_woocommerce_api_results(site: SiteConfig, query: str, debug: bool = False) -> list | None:
     products = []
     responded = False
     silent = [0]
@@ -2574,12 +2721,13 @@ def find_woocommerce_results(site: SiteConfig, query: str, debug: bool = False) 
         if not isinstance(data, list) or not data:
             continue
         for item in data:
-            name = (item.get("name") or "").strip()
+            name = _woo_product_title(item)
             permalink = item.get("permalink") or ""
             if not permalink:
                 continue
             prices = item.get("prices") or {}
-            minor = int(prices.get("currency_minor_unit") or 2)
+            minor_raw = prices.get("currency_minor_unit")
+            minor = 2 if minor_raw in (None, "") else int(minor_raw)
             raw_price = prices.get("sale_price") or prices.get("price")
             price = None
             try:
@@ -2606,12 +2754,37 @@ def find_woocommerce_results(site: SiteConfig, query: str, debug: bool = False) 
             return products
     if products:
         return products
+    if not responded:
+        return None
+    return []
+
+
+def find_woocommerce_results(site: SiteConfig, query: str, debug: bool = False) -> list | None:
+    products = find_woocommerce_api_results(site, query, debug=debug)
+    if products:
+        return products
     html = find_html_search_results(site, query, debug=debug)
     if html:
         return html
-    if html is None and not responded:
+    if html is None and products is None:
         return None
     return html or []
+
+
+def _live_search_rows(data) -> list:
+    """OpenCart live search, Edgelab (`items`) і Shopify suggest (`resources.results.products`)."""
+    if isinstance(data, list):
+        return data
+    if not isinstance(data, dict):
+        return []
+    rows = data.get("products") or data.get("items") or []
+    if rows:
+        return rows
+    resources = data.get("resources") or {}
+    results = resources.get("results") if isinstance(resources, dict) else None
+    if isinstance(results, dict):
+        return results.get("products") or []
+    return []
 
 
 def find_live_search_results(site: SiteConfig, query: str, debug: bool = False) -> list | None:
@@ -2635,11 +2808,7 @@ def find_live_search_results(site: SiteConfig, query: str, debug: bool = False) 
             continue
         responded = True
         _stop_silent_variants(True, silent)
-        items = []
-        if isinstance(data, dict):
-            items = data.get("products") or data.get("items") or []
-        elif isinstance(data, list):
-            items = data
+        items = _live_search_rows(data)
         for item in items:
             if not isinstance(item, dict):
                 continue
@@ -2648,15 +2817,16 @@ def find_live_search_results(site: SiteConfig, query: str, debug: bool = False) 
             href = item.get("url") or item.get("href") or item.get("link") or item.get("permalink") or ""
             if not href:
                 continue
-            products.append(
-                {
-                    "title": clean_title(name),
-                    "price": parse_price(item.get("special") or item.get("price") or item.get("sale_price")),
-                    "url": normalize_product_url(urljoin(site.base_url, href)),
-                    "image": item.get("image") or item.get("img") or item.get("thumbnail"),
-                    "preloaded": True,
-                }
-            )
+            row = {
+                "title": clean_title(name),
+                "price": parse_price(item.get("special") or item.get("price") or item.get("sale_price")),
+                "url": normalize_product_url(urljoin(site.base_url, href)),
+                "image": item.get("image") or item.get("img") or item.get("thumbnail"),
+                "preloaded": True,
+            }
+            if item.get("available") is False:
+                row["in_stock"] = False
+            products.append(row)
         if results_good_enough(site, query, products):
             return products
     if products:
@@ -3186,7 +3356,29 @@ def find_card_results(site: SiteConfig, query: str, debug: bool = False) -> list
             return _search_results_for_query(query, products)
         if _stop_silent_variants(opened, silent):
             break
-    if not responded:
+    # Назва на вітрині буває без латиниці запиту («CC-крем»), тож добиваємо пошук брендом.
+    brand = extract_brand(query)
+    if brand and not results_good_enough(site, query, products):
+        alias = (BRAND_ALIASES.get(brand) or [brand])[0]
+        tried = {fold_diacritics(v).lower() for v in query_variants(query)}
+        if alias and fold_diacritics(alias).lower() not in tried:
+            for url, soup in _iter_search_pages(site, alias, debug=debug):
+                responded = True
+                cards = parse_cards(site, soup)
+                if debug:
+                    print(f"    [debug] {url} — бренд {alias}: {len(cards)} карток")
+                for card in cards:
+                    if card["url"] not in seen:
+                        seen.add(card["url"])
+                        products.append(card)
+    if site.api_url:
+        api_rows = find_woocommerce_api_results(site, query, debug=debug) or []
+        for row in api_rows:
+            url = row.get("url") or ""
+            if url and url not in seen:
+                seen.add(url)
+                products.append(row)
+    if not responded and not products:
         return None
     return _search_results_for_query(query, products)
 
@@ -4030,14 +4222,14 @@ def raw_search(site: SiteConfig, query: str, debug: bool = False, exhaustive: bo
         data = fetch_text(site.api_url.format(q=quote(query)), debug=debug,
                           extra_headers={"Accept": "application/json"}, as_json=True)
         if isinstance(data, list):
-            return [{"title": it.get("name") or "", "url": it.get("permalink") or ""} for it in data]
+            return [{"title": _woo_product_title(it), "url": it.get("permalink") or ""} for it in data]
     if site.kind == "live_search" and site.api_url:
         data = fetch_text(site.api_url.format(q=quote(query)), debug=debug, extra_headers={
             "X-Requested-With": "XMLHttpRequest",
             "Accept": "application/json, text/javascript, */*; q=0.01",
         }, as_json=True)
         if isinstance(data, (dict, list)):
-            rows = (data.get("products") or data.get("items") or []) if isinstance(data, dict) else data
+            rows = _live_search_rows(data)
             out = []
             for it in rows:
                 if not isinstance(it, dict):

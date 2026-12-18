@@ -20,7 +20,7 @@
             <a href="/parser/brands" class="parser-back">← Усі бренди</a>
             <h1 class="dash-title-with-icon">{{ ui_icon('tag', 'dash-title-icon-svg') }}<span>{{ brand }}</span></h1>
             <p class="subtitle" id="brandSubtitle">
-                {% if brand_info %}пропаршено <strong id="subParsed">{{ parsed_n }}</strong> з <strong id="subTotal">{{ brand_info.catalog_count }}</strong> · {% endif %}
+                {% if brand_info %}пропаршено <strong id="subParsed">{{ parsed_n }}</strong> · {% endif %}
                 останній парсинг: <strong id="subLastAt">{{ format_parsed_at(brand_info.last_parsed_at if brand_info else None) }}</strong>
                 {% if rotation and rotation.brand_schedule %} · {{ rotation.brand_schedule.summary }}{% endif %}
             </p>
@@ -137,6 +137,18 @@
                 <tbody id="pmxBody"></tbody>
             </table>
         </div>
+        <div class="pmx-oos-fold" id="pmxOosFold" hidden>
+            <button type="button" class="pmx-oos-bar" id="pmxOosToggle" aria-expanded="false">
+                <span class="pmx-oos-bar__chev" aria-hidden="true">▸</span>
+                Товари не в наявності
+                <em id="pmxOosCount">0</em>
+            </button>
+            <div class="pmx-oos-panel" id="pmxOosPanel" hidden>
+                <table class="pmx-table">
+                    <tbody id="pmxOosBody"></tbody>
+                </table>
+            </div>
+        </div>
     </div>
     <script type="application/json" id="rowsData">{{ rows_json_raw | safe }}</script>
     {% else %}
@@ -156,7 +168,7 @@
   var TOTAL = ROWS.length;
   var LAST_AT = {{ (format_parsed_at(brand_info.last_parsed_at if brand_info else None)) | tojson }};
   var PMX_COLS = 6;
-  var state = { filter: 'all', q: '', sort: 'default', open: {}, flash: {} };
+  var state = { filter: 'all', q: '', sort: 'default', open: {}, flash: {}, oosOpen: false };
   var idIndex = {};
   ROWS.forEach(function (r, i) { if (r.id != null) idIndex[String(r.id)] = i; });
   var ORIGINAL = ROWS.map(function (_, i) { return i; });
@@ -586,11 +598,14 @@
     var foundCls = avgFound == null ? '' : (avgFound >= 2 ? 'is-good' : (avgFound >= 1 ? 'is-warn' : 'is-bad'));
     var dCls = medStrong == null && avgD == null ? '' : ((medStrong != null ? medStrong : avgD) < -0.5 ? 'is-good' : ((medStrong != null ? medStrong : avgD) <= 3 ? 'is-ok' : 'is-bad'));
     var qualityN = sumOdd + sumWeak;
+    var stockTotal = Math.max(0, TOTAL - oosN);
+    var subParsed = document.getElementById('subParsed');
+    if (subParsed) subParsed.textContent = String(n);
     var html = '';
     html += '<div class="pmx-card"><div class="pmx-card-head"><span>Моніторинг</span><span>' + (LAST_AT && LAST_AT !== '—' ? esc(LAST_AT) : 'ще не запускали') + '</span></div>' +
-      '<div class="pmx-big">' + n + '<small>/ ' + TOTAL + ' товарів</small></div>' +
-      '<div class="pmx-stack">' + seg('pmx-seg-blue', n, TOTAL) + seg('pmx-seg-grey', oosN, TOTAL) + '</div>' +
-      '<div class="pmx-sub">пропаршено <b>' + (TOTAL ? Math.round(n / TOTAL * 100) : 0) + '%</b> · без наявності (не парсили): <b>' + oosN + '</b> · відсічено підозрілих: <b>' + qualityN + '</b></div></div>';
+      '<div class="pmx-big">' + n + '<small>/ ' + stockTotal + ' товарів</small></div>' +
+      '<div class="pmx-stack">' + seg('pmx-seg-blue', n, stockTotal) + '</div>' +
+      '<div class="pmx-sub">пропаршено <b>' + (stockTotal ? Math.round(n / stockTotal * 100) : 0) + '%</b> · відсічено підозрілих: <b>' + qualityN + '</b></div></div>';
     var covCls = medMatches == null ? '' : (medMatches >= COVERAGE_TARGET ? 'is-good' : (medMatches >= 4 ? 'is-ok' : 'is-warn'));
     html += '<div class="pmx-card"><div class="pmx-card-head"><span>Coverage ринку</span><span>ціль ≥' + COVERAGE_TARGET + ' збігів</span></div>' +
       '<div class="pmx-big ' + covCls + '">' + (medMatches == null ? '—' : medMatches.toFixed(1)) + '<small>медіана збігів / SKU</small></div>' +
@@ -620,6 +635,7 @@
 
   /* ——— фільтри, сортування, таблиця ——— */
   function passes(r) {
+    if (supplierOut(r)) return false;
     var an = analyze(r);
     var p = parsedRow(r);
     if (state.q) {
@@ -633,15 +649,14 @@
       case 'none': return p && an.found === 0;
       case 'dearer': return p && an.delta != null && an.delta > 3;
       case 'cheaper': return p && an.delta != null && an.delta < -0.5 && an.reliable;
-      case 'pending': return !p && !supplierOut(r);
-      case 'oos': return supplierOut(r);
+      case 'pending': return !p;
       default: return true;
     }
   }
   var FILTERS = [
     ['all', 'Усі'], ['strong', 'Надійні (≥2)'], ['found', 'Є збіги'], ['weak', 'Слабкі дані'],
     ['none', 'Без збігів'], ['dearer', 'Ми дорожчі'], ['cheaper', 'Ми дешевші'],
-    ['pending', 'Не парсились'], ['oos', 'Немає в наявності']
+    ['pending', 'Не парсились']
   ];
   function renderChips() {
     var el = document.getElementById('pmxChips');
@@ -693,6 +708,42 @@
     body.innerHTML = html;
     state.flash = {};
     renderChips();
+    renderOosFold();
+  }
+  function oosIndexes() {
+    var out = [];
+    ORIGINAL.forEach(function (i) {
+      var r = ROWS[i];
+      if (!supplierOut(r)) return;
+      if (state.q) {
+        var hay = ((r.name || '') + ' ' + (r.name_uk || '') + ' ' + (r.model || '') + ' ' + (r.query || '')).toLowerCase();
+        if (hay.indexOf(state.q) === -1) return;
+      }
+      out.push(i);
+    });
+    return out;
+  }
+  function renderOosFold() {
+    var fold = document.getElementById('pmxOosFold');
+    var toggle = document.getElementById('pmxOosToggle');
+    var countEl = document.getElementById('pmxOosCount');
+    var panel = document.getElementById('pmxOosPanel');
+    var body = document.getElementById('pmxOosBody');
+    if (!fold || !toggle || !panel || !body) return;
+    var list = oosIndexes();
+    if (!list.length) {
+      fold.hidden = true;
+      state.oosOpen = false;
+      return;
+    }
+    fold.hidden = false;
+    if (countEl) countEl.textContent = String(list.length);
+    toggle.classList.toggle('is-open', !!state.oosOpen);
+    toggle.setAttribute('aria-expanded', state.oosOpen ? 'true' : 'false');
+    var chev = toggle.querySelector('.pmx-oos-bar__chev');
+    if (chev) chev.textContent = state.oosOpen ? '▾' : '▸';
+    panel.hidden = !state.oosOpen;
+    body.innerHTML = state.oosOpen ? list.map(function (i) { return rowHtml(ROWS[i], i); }).join('') : '';
   }
   function renderAll() { renderKpis(); renderTable(); }
 
@@ -708,16 +759,22 @@
     var f = b.getAttribute('data-f');
     if (f) { state.filter = f; renderTable(); }
   });
-  var tbody = document.getElementById('pmxBody');
-  if (tbody) tbody.addEventListener('click', function (e) {
-    if (e.target.closest('a')) return;
+  function onRowClick(e) {
+    if (e.target.closest('a, button')) return;
     var tr = e.target.closest('tr.pmx-row');
     if (!tr) return;
     var i = Number(tr.getAttribute('data-i'));
     var r = ROWS[i];
-    if (!r || !parsedRow(r)) return;
+    if (!r || supplierOut(r) || !parsedRow(r)) return;
     state.open[r.id] = !state.open[r.id];
     renderTable();
+  }
+  var tbody = document.getElementById('pmxBody');
+  if (tbody) tbody.addEventListener('click', onRowClick);
+  var oosToggle = document.getElementById('pmxOosToggle');
+  if (oosToggle) oosToggle.addEventListener('click', function () {
+    state.oosOpen = !state.oosOpen;
+    renderOosFold();
   });
 
   /* ——— live ——— */

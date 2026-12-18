@@ -224,6 +224,43 @@
   border-top: 1px solid var(--pmx-line);
 }
 
+.pmx-oos-fold {
+  border-top: 1px solid var(--pmx-line);
+  background: #f8fafc;
+}
+.pmx-oos-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  width: 100%;
+  padding: 0.45rem 0.85rem;
+  border: 0;
+  background: transparent;
+  color: #64748b;
+  font: inherit;
+  font-size: 0.75rem;
+  cursor: pointer;
+  text-align: left;
+}
+.pmx-oos-bar:hover { color: #334155; background: #f1f5f9; }
+.pmx-oos-bar em {
+  font-style: normal;
+  font-weight: 700;
+  font-size: 0.68rem;
+  padding: 0 0.35rem;
+  border-radius: 999px;
+  background: #e2e8f0;
+  color: #475569;
+}
+.pmx-oos-bar__chev { width: 0.8rem; color: #94a3b8; }
+.pmx-oos-panel {
+  max-height: 22rem;
+  overflow: auto;
+  border-top: 1px solid #e2e8f0;
+  background: #fff;
+}
+.pmx-oos-panel .pmx-row { opacity: 0.72; }
+
 .pmx-table {
   border-collapse: separate;
   border-spacing: 0;
