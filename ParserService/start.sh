@@ -152,15 +152,22 @@ stop_all() {
 ensure_runtime() {
   local src_dir="$ROOT/../cosmyparser"
   local src="$src_dir/cosmy_parse.py"
-  local dst="$ROOT/runtime/cosmyparser/cosmy_parse.py"
+  local dst_dir="$ROOT/runtime/cosmyparser"
+  local dst="$dst_dir/cosmy_parse.py"
   if [[ -f "$src" ]]; then
     local stale=0
-    if [[ ! -f "$dst" ]]; then
+    if [[ ! -f "$dst" || ! -f "$dst_dir/catalog_report.py" ]]; then
       stale=1
-    elif find "$src_dir" -type f \
-      ! -path '*/__pycache__/*' ! -name '*.pyc' ! -name '.DS_Store' \
-      -newer "$dst" | grep -q .; then
-      stale=1
+    else
+      local src_file dst_file
+      while IFS= read -r src_file; do
+        dst_file="$dst_dir/${src_file#$src_dir/}"
+        if [[ ! -f "$dst_file" || "$src_file" -nt "$dst_file" ]]; then
+          stale=1
+          break
+        fi
+      done < <(find "$src_dir" -type f \
+        ! -path '*/__pycache__/*' ! -name '*.pyc' ! -name '.DS_Store')
     fi
     if [[ "$stale" -eq 1 ]]; then
       echo "Двигун у репозиторії новіший за runtime — збираю локальний парсер…"

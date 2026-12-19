@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 import threading
@@ -475,14 +476,16 @@ def _run_catalog(
                 _clear_engine_caches(full=False)
 
         with _site_workers_cap(config.MAX_SITE_WORKERS):
-            report = run_catalog(
-                progress=progress,
-                workers=workers,
-                catalog=products,
-                write_excel_file=False,
-                report_scope=f"worker_{job_id}",
-                prior=prior,
-            )
+            catalog_kwargs = {
+                "progress": progress,
+                "workers": workers,
+                "catalog": products,
+                "write_excel_file": False,
+                "report_scope": f"worker_{job_id}",
+            }
+            if "prior" in inspect.signature(run_catalog).parameters:
+                catalog_kwargs["prior"] = prior
+            report = run_catalog(**catalog_kwargs)
         rows = [_slim_row(r) for r in (report.get("rows") or []) if isinstance(r, dict)]
         _update(
             job_id,

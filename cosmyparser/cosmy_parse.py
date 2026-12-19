@@ -217,6 +217,7 @@ BRAND_ALIASES = {
     "gigi": ["gigi", "gigi cosmetic", "джіджі", "джиджи"],
     "holyland": ["holy land", "holyland", "холі ленд", "холиленд"],
     "americancrew": ["american crew", "americancrew", "american-crew", "американ крю", "американcrew"],
+    "labonita": ["labonita", "la bonita", "лабоніта", "лабонита"],
 }
 # Якщо в назві конкурента є ознака з групи, а в запиті немає жодного слова з цієї ж групи —
 # це інший товар лінійки (крем для очей замість крему для обличчя, пробник, набір тощо).
@@ -229,6 +230,7 @@ MODIFIER_GROUPS = {
     "hair": ("hair", "scalp", "волос", "шкіри голови", "кожи головы", "seskavel"),
     "sample": ("sample", "mini", "travel", "пробник", "міні", "мини", "tester", "тестер"),
     "set": ("set", "pack", "kit", "набір", "набор", "komplekt"),
+    "duo": ("2в1", "2in1", "2 in 1", "duo"),
     "bb": ("bb",),
     "cc": ("cc",),
     "patch": ("patch", "patches", "патч"),
@@ -316,7 +318,7 @@ LINE_DISCRIMINATORS: dict[str, tuple[str, ...]] = {
 }
 # Групи, відсутність яких у картці означає інший товар (запит «Eye», а в картці — ні).
 REQUIRED_MODIFIER_GROUPS = {
-    "eye", "sun", "bb", "cc", "set", "men", "night", "tint", "lip", "hand",
+    "eye", "sun", "bb", "cc", "set", "duo", "men", "night", "tint", "lip", "hand",
     "patch", "cushion", "shampoo", "shower", "ampoule", "neck", "hair", "supplement",
 }
 MATCH_STOPWORDS = {
@@ -378,6 +380,8 @@ class SiteConfig:
     sitemap_prefer: bool = False
     # Якщо задано — лишаємо лише loc з цим фрагментом шляху (/products/, /product/, …).
     sitemap_path_contains: str = ""
+    # Shopify: повний каталог бренду через /collections/{slug}/products.json
+    shopify_collection_url: str = ""
 
 
 SITES = [
@@ -1419,6 +1423,7 @@ SITES = [
         search_url_patterns=["https://meibeautycode.com.ua/search?type=product&q={q}"],
         result_link_selector="a[href*='/products/']",
         result_href_contains="/products/",
+        shopify_collection_url="https://meibeautycode.com.ua/collections/{slug}/products.json?limit=250",
     ),
     SiteConfig(
         name="MyKeratin",
@@ -1428,6 +1433,7 @@ SITES = [
         search_url_patterns=["https://mkeratin.com/search?type=product&q={q}"],
         result_link_selector="a[href*='/products/']",
         result_href_contains="/products/",
+        shopify_collection_url="https://mkeratin.com/collections/{slug}/products.json?limit=250",
     ),
 ]
 
@@ -2231,7 +2237,7 @@ def _line_token_conflict(query: str, title: str, url: str = "") -> bool:
     """Чи назва конкурента належить іншій лінійці того ж бренду (Essential vs Nutritive)."""
     drop = _brand_tokens(query)
     q_tokens = set(_latin_tokens(identity_query(query) or query, drop))
-    t_text = f"{title} {slug_text(url)}" if url and not re.search(r"[A-Za-z]{4,}", title or "") else title
+    t_text = title_match_text(title, url)
     t_tokens = set(_latin_tokens(t_text, drop))
     for tok in q_tokens:
         if tok not in LINE_DISCRIMINATORS:
@@ -3561,6 +3567,65 @@ def listing_is_partial(site_name: str, brand: str) -> bool:
     return (site_name, brand) in _LISTING_PARTIAL
 
 
+def _shopify_brand_products(site: SiteConfig, brand: str, debug: bool = False) -> list | None:
+    """Повний каталог бренду з Shopify collections/{slug}/products.json."""
+    template = (site.shopify_collection_url or "").strip()
+    if not template or not brand:
+        return None
+    saw_response = False
+    for slug in brand_slugs(brand):
+        url = template.format(slug=slug)
+        data = fetch_text(
+            url,
+            debug=debug,
+            extra_headers={"Accept": "application/json"},
+            as_json=True,
+        )
+        if not isinstance(data, dict) or "products" not in data:
+            continue
+        saw_response = True
+        products = data.get("products") or []
+        if not isinstance(products, list) or not products:
+            continue
+        items = []
+        seen = set()
+        for product in products:
+            if not isinstance(product, dict):
+                continue
+            handle = (product.get("handle") or "").strip()
+            title = clean_title(product.get("title") or "")
+            if not handle or not title:
+                continue
+            href = normalize_product_url(urljoin(site.base_url, f"/products/{handle}"))
+            if href in seen:
+                continue
+            variants = product.get("variants") or []
+            variant = variants[0] if variants and isinstance(variants[0], dict) else {}
+            price = parse_price(variant.get("price") or product.get("price"))
+            image = ""
+            images = product.get("images") or []
+            if images and isinstance(images[0], dict):
+                image = images[0].get("src") or ""
+            row = {
+                "title": title,
+                "price": price,
+                "url": href,
+                "image": image,
+                "preloaded": True,
+            }
+            if variant.get("available") is False:
+                row["in_stock"] = False
+            seen.add(href)
+            items.append(row)
+        if items:
+            if debug:
+                print(f"    [debug] {site.name} Shopify {brand} ({slug}): {len(items)} карток")
+            return items
+    if saw_response:
+        return []
+    return None
+
+
 def brand_listing(site: SiteConfig, brand: str, debug: bool = False) -> list | None:
     """Увесь асортимент бренду в магазині (з пагінацією). Кешується на процес.
 
@@ -3575,6 +3640,16 @@ def brand_listing(site: SiteConfig, brand: str, debug: bool = False) -> list | N
             return _LISTING_CACHE[key]
         items, seen = [], set()
         stopped_on_error = False
+        if site.shopify_collection_url:
+            shopify_items = _shopify_brand_products(site, brand, debug=debug)
+            if shopify_items:
+                _LISTING_CACHE[key] = shopify_items
+                return shopify_items
+            if shopify_items is None and not site.brand_page_url:
+                return None
+            if shopify_items == [] and not site.brand_page_url:
+                # Порожню відповідь не кешуємо: 429/збій не має стати «бренду немає» на весь прогін.
+                return []
         if site.brand_page_url:
             for slug in brand_slugs(brand):
                 for page in range(1, site.max_pages + 1):
@@ -4909,6 +4984,48 @@ def slug_text(url: str) -> str:
     return re.sub(r"[-_]+", " ", slug)
 
 
+# Трансліт форми в Shopify-handle: «krem» у URL має покривати англійське Cream із фіда.
+_SLUG_FORM_ALIASES = {
+    "krem": "cream",
+    "syrovatka": "serum",
+    "syrovatky": "serum",
+    "oliia": "oil",
+    "oliya": "oil",
+    "pinka": "foam",
+    "maska": "mask",
+    "ampula": "ampoule",
+    "ampuly": "ampoule",
+    "mylo": "soap",
+    "skrab": "scrub",
+    "balzam": "balm",
+    "esentsiia": "essence",
+    "esentsiya": "essence",
+    "stik": "stick",
+    "pilinh": "peel",
+    "piling": "peel",
+}
+
+
+def slug_match_text(url: str) -> str:
+    """Slug плюс англійські відповідники форми, без зайвого шуму в назві картки."""
+    slug = slug_text(url).strip() if url else ""
+    if not slug:
+        return ""
+    extras = [_SLUG_FORM_ALIASES[token] for token in slug.split() if token in _SLUG_FORM_ALIASES]
+    if extras:
+        return f"{slug} {' '.join(extras)}".strip()
+    return slug
+
+
+def title_match_text(title: str, url: str = "") -> str:
+    """Назва картки плюс slug: у магазині часто лише бренд і лінійка, а SKU сидить в URL."""
+    title = title or ""
+    slug = slug_match_text(url)
+    if not slug:
+        return title
+    return f"{title} {slug}".strip()
+
+
 def url_volume_text(url: str) -> str:
     """Slug для обʼєму. Цифри лишаються: `slug_text` стирає 150 і 500, і 500 мл стає чужим розміром."""
     path = urlparse(url).path
@@ -5258,12 +5375,27 @@ def spec_notes(query_specs: dict, product: dict) -> list:
     return notes
 
 
+_LATIN_IN_CYRILLIC = str.maketrans({
+    "a": "а", "c": "с", "e": "е", "i": "і", "o": "о", "p": "р", "x": "х", "y": "у",
+})
+
+
+def _fix_mixed_script_token(token: str) -> str:
+    """Латинська c у «cироватка» ламає кириличний тип товару — у змішаному слові це кирилиця."""
+    has_latin = any("a" <= ch <= "z" for ch in token)
+    has_cyr = any("а" <= ch <= "я" or ch in "іїєґё" for ch in token)
+    if has_latin and has_cyr:
+        return token.translate(_LATIN_IN_CYRILLIC)
+    return token
+
+
 def normalize_text(text: str) -> str:
     text = fold_diacritics((text or "").lower().replace("ʼ", "'").replace("’", "'"))
     text = text.replace("мл", " ml ").replace("мг", " mg ")
     text = text.replace("nº", " no ").replace("n°", " no ").replace("№", " no ")
     text = re.sub(r"\bno\.?\s*(\d+)", r"no \1", text)
     text = re.sub(r"[^a-z0-9а-яіїєґё]+", " ", text)
+    text = " ".join(_fix_mixed_script_token(token) for token in text.split())
     return re.sub(r"\s+", " ", text).strip()
 
 
@@ -5416,9 +5548,11 @@ def _token_set_score(
     *,
     title: str = "",
     use_cyrillic_hints: bool = True,
+    extra_hints: Optional[set] = None,
 ) -> float:
     """F-β по токенах запиту/назви (латиниця або кирилиця)."""
-    if not q_tokens or not t_tokens:
+    hints = set(extra_hints or ())
+    if not q_tokens or (not t_tokens and not hints):
         return 0.0
     t_set = set(t_tokens)
     t_pairs = {t_tokens[i] + t_tokens[i + 1] for i in range(len(t_tokens) - 1)}
@@ -5427,9 +5561,9 @@ def _token_set_score(
         for i in range(len(q_tokens) - 1)
     }
     t_blob = f" {normalize_text(title)} "
-    hinted = set()
+    hinted = set(hints)
     if use_cyrillic_hints:
-        hinted = {english for stem, english in CYRILLIC_HINTS.items() if f" {stem}" in t_blob}
+        hinted.update(english for stem, english in CYRILLIC_HINTS.items() if f" {stem}" in t_blob)
 
     matched_q = set()
     matched_t = set()
@@ -5520,24 +5654,34 @@ def product_match_score(query: str, title: str, url: str = "") -> float:
     drop = _brand_tokens(query)
     identity = identity_query(query) or query
     q_latin = _latin_tokens(identity, drop)
-    t_text = f"{title} {slug_text(url)}" if url and not re.search(r"[A-Za-z]{4,}", title or "") else title
-    t_latin = _latin_tokens(t_text, drop)
+    t_latin = _latin_tokens(title, drop)
+    slug_hints = set(_latin_tokens(slug_match_text(url), drop)) if url else set()
     q_cyr = _cyrillic_tokens(query, drop)
     t_cyr = _cyrillic_tokens(title, drop)
 
     if not q_latin and not q_cyr:
         return similarity(query, title)
 
-    latin_score = _token_set_score(q_latin, t_latin, title=title, use_cyrillic_hints=True)
+    latin_score = _token_set_score(
+        q_latin,
+        t_latin,
+        title=title,
+        use_cyrillic_hints=True,
+        extra_hints=slug_hints,
+    )
     cyr_score = _token_set_score(q_cyr, t_cyr, title=title, use_cyrillic_hints=False)
 
     distinct_latin = [
         token for token in q_latin
         if len(token) >= 5 and token not in DESCRIPTOR_TOKENS and token not in GENERIC_FORM_TOKENS
     ]
+    title_line_tokens = list(t_latin) + [
+        token for token in slug_hints
+        if token not in t_latin
+    ]
     title_has_other_line = bool(distinct_latin) and any(
         len(token) >= 5 and token not in DESCRIPTOR_TOKENS and token not in GENERIC_FORM_TOKENS
-        for token in t_latin
+        for token in title_line_tokens
     )
     if latin_score and cyr_score:
         # Обидві мови згодні — підсилюємо; інакше беремо сильнішу сторону.
@@ -5564,7 +5708,7 @@ def product_match_score(query: str, title: str, url: str = "") -> float:
     id_tokens = [t for t in id_core.split() if t not in drop and len(t) >= 3]
     if len(id_tokens) >= 2:
         phrase = " ".join(id_tokens)
-        title_core = normalize_text(_scrub_match_text(title))
+        title_core = normalize_text(_scrub_match_text(title_match_text(title, url)))
         if len(phrase) >= 8 and phrase in title_core:
             score = max(score, min(0.93, score + 0.14))
 
@@ -5597,7 +5741,7 @@ def _identity_covered(query: str, title: str, url: str = "") -> bool:
     if not tokens:
         return False
     drop = _brand_tokens(query)
-    t_text = f"{title} {slug_text(url)}" if url and not re.search(r"[A-Za-z]{4,}", title or "") else title
+    t_text = title_match_text(title, url)
     t_set = set(_latin_tokens(t_text, drop))
     return all(token in t_set or _fuzzy_twin(token, t_set) for token in tokens)
 
@@ -5619,7 +5763,7 @@ def _strict_name_covered(query: str, title: str, url: str = "") -> bool:
         needed.append(token)
     if not needed:
         return False
-    t_text = f"{title} {slug_text(url)}" if url and not re.search(r"[A-Za-z]{4,}", title or "") else title
+    t_text = title_match_text(title, url)
     t_set = set(_latin_tokens(t_text, drop))
     return all(token in t_set for token in needed)
 
@@ -5651,7 +5795,7 @@ def _cyrillic_only_type_extras(
 def _title_has_full_phrase(query: str, title: str, url: str = "") -> bool:
     drop = _brand_tokens(query)
     q_tokens = _latin_tokens(identity_query(query) or query, drop)
-    t_text = f"{title} {slug_text(url)}" if url and not re.search(r"[A-Za-z]{4,}", title or "") else title
+    t_text = title_match_text(title, url)
     return bool(q_tokens) and _phrase_in_title(q_tokens, _latin_tokens(t_text, drop))
 
 
@@ -5866,6 +6010,10 @@ def _search_one_site_body(
         }
 
     incomplete_catalog = False
+    shopify_listing = None
+    if site.shopify_collection_url:
+        brand = extract_brand(query)
+        shopify_listing = brand_listing(site, brand, debug=debug) if brand else None
     if site.kind == "brand_catalog":
         brand = extract_brand(query)
         listing = brand_listing(site, brand, debug=debug)
@@ -5882,6 +6030,8 @@ def _search_one_site_body(
             raw_results = searched
             if searched == []:
                 incomplete_catalog = False
+    elif shopify_listing:
+        raw_results = shopify_listing
     else:
         raw_results = find_search_results(site, query, debug=debug)
     codes = all_article_codes(query)
@@ -6007,7 +6157,7 @@ def _search_one_site_body(
                     continue
                 candidates.append(product)
 
-    if site.listing_only:
+    if site.listing_only or shopify_listing:
         pool = listing_items
         if site.kind == "brand_catalog" and len(pool) > 30:
             pool = sorted(pool, key=lambda it: -candidate_prefetch_score(query, it))[:140]
@@ -6273,6 +6423,7 @@ PRIORITY_SITES = (
     "Japan Shampoo",
     "The Beauty Room",
     "Notino",
+    "MEI Beauty Code",
 )
 
 

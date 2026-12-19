@@ -1954,40 +1954,9 @@ def row_has_real_answer(row: dict | None) -> bool:
 
 
 def retain_previous_shop_hits(row: dict, prev: dict | None, *, parsed_at: str | None = None) -> bool:
-    """Новий прохід нічого не знайшов — лишаємо картку з минулого парсингу і дату."""
-    prev_shops = prev.get("shops") if isinstance(prev, dict) else None
-    if not isinstance(row, dict) or not isinstance(prev_shops, dict):
-        return False
-    shops = row.get("shops")
-    if not isinstance(shops, dict):
-        shops = {}
-        row["shops"] = shops
-    when = parsed_at or (prev.get("generated_at") if isinstance(prev, dict) else None)
-    changed = False
-    for site, old in prev_shops.items():
-        if not _shop_has_saved_hit(old):
-            continue
-        new = shops.get(site)
-        if _shop_has_saved_hit(new):
-            continue
-        status = str(new.get("status") or "") if isinstance(new, dict) else ""
-        if new is not None and status not in _MISS_STATUSES and not _shop_unanswered(new if isinstance(new, dict) else {}):
-            continue
-        kept = dict(old)
-        kept["parsed_at"] = old.get("parsed_at") or when
-        kept["kept"] = True
-        shops[site] = kept
-        changed = True
-    if not changed:
-        return False
-    try:
-        _ensure_parser_path()
-        from catalog_report import _refresh_market  # type: ignore
-
-        _refresh_market(row)
-    except Exception:
-        logger.exception("Failed to refresh market after keeping previous shop hits")
-    return True
+    """Після нового проходу лишаємо лише свіжі ціни. Стару картку більше не підставляємо."""
+    del row, prev, parsed_at
+    return False
 
 
 def mark_row_coverage_state(row: dict) -> dict:

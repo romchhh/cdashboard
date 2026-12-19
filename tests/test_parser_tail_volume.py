@@ -683,7 +683,7 @@ def test_missed_priority_shop_is_not_a_finished_miss():
     assert ps.row_search_finished(row) is False
 
 
-def test_miss_keeps_the_previous_shop_hit():
+def test_miss_does_not_keep_the_previous_shop_price():
     import web.parser_service as ps
 
     prev = {
@@ -705,12 +705,10 @@ def test_miss_keeps_the_previous_shop_hit():
             "Beautis": {"status": "unavailable", "reason": "не відповів за 50 с"},
         },
     }
-    assert ps.retain_previous_shop_hits(row, prev, parsed_at="2026-12-01T01:00:00")
-    assert row["shops"]["Makeup"]["price"] == 1000
-    assert row["shops"]["Makeup"]["parsed_at"] == "2026-12-01T01:00:00"
-    assert row["shops"]["Makeup"]["kept"] is True
+    assert ps.retain_previous_shop_hits(row, prev, parsed_at="2026-12-01T01:00:00") is False
+    assert row["shops"]["Makeup"]["status"] == "not_found"
+    assert row["shops"]["Makeup"].get("price") is None
     assert row["shops"]["Beautis"]["status"] == "unavailable"
-    assert row["market_min"] == 1000
     fresh_hit = {
         "id": 3,
         "our_price": 1407,
