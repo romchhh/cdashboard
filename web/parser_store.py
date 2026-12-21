@@ -226,6 +226,8 @@ def connect() -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute("PRAGMA busy_timeout=8000")
+    conn.execute("PRAGMA cache_size=-8000")
+    conn.execute("PRAGMA temp_store=MEMORY")
     key = str(DB_PATH)
     if key not in _READY_DB_PATHS:
         with _INIT_LOCK:
@@ -772,6 +774,27 @@ def report_saved_at(scope: str) -> float:
     try:
         row = conn.execute("SELECT saved_at FROM reports WHERE scope = ?", (scope,)).fetchone()
         return float(row["saved_at"] or 0) if row else 0.0
+    finally:
+        conn.close()
+
+
+def load_report_header(scope: str) -> dict | None:
+    """Заголовок звіту без рядків і магазинів."""
+    conn = connect()
+    try:
+        row = conn.execute(
+            "SELECT generated_at, started_at, total, saved_at, brand FROM reports WHERE scope = ?",
+            (scope,),
+        ).fetchone()
+        if row is None:
+            return None
+        return {
+            "generated_at": row["generated_at"],
+            "started_at": row["started_at"],
+            "total": row["total"],
+            "saved_at": row["saved_at"] or 0,
+            "brand": row["brand"],
+        }
     finally:
         conn.close()
 

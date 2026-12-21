@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 import uuid
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -42,7 +43,7 @@ ROTATION_QUEUE_HOUR = 1
 MAX_HISTORY = 40
 # option SKU ids must not collide with product_id from the Cosmy feed
 _OPTION_ID_OFFSET = 1_000_000_000
-_CATALOG_CACHE_TTL = 180.0
+_CATALOG_CACHE_TTL = 600.0
 
 _REPORT_LOCK = threading.Lock()
 _SEARCH_LOCK = threading.Lock()
@@ -63,7 +64,11 @@ _CATALOG_CACHE: dict[str, Any] = {"at": 0.0, "items": None}
 _STATS_CACHE: dict[str, Any] = {"at": 0.0, "index": None}
 _BRANDS_CACHE: dict[str, Any] = {"at": 0.0, "items": None}
 _LOG_COUNT_CACHE: dict[str, Any] = {"at": 0.0, "n": None}
-_READ_CACHE_TTL = 45.0  # список брендів / KPI — рідше перераховувати (менше «глюків» UI)
+_READ_CACHE_TTL = 120.0  # список брендів / KPI — рідше перераховувати (менше «глюків» UI)
+_BRAND_REPORT_CACHE: OrderedDict[str, dict[str, Any]] = OrderedDict()
+_BRAND_REPORT_CACHE_MAX = 6
+_BRAND_REPORT_CACHE_DB = ""
+_BRAND_REPORT_LOCK = threading.Lock()
 _ASYNC_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="parser-async")
 _JOB_FLUSH_INTERVAL = 0.6
 _LIVE_FLUSH_INTERVAL = 1.25
@@ -686,6 +691,29 @@ def brand_from_slug(slug: str, brands: list[str] | None = None) -> str | None:
     return decoded if decoded in known else None
 
 
+def brand_page_info(brand: str) -> dict:
+    """Легкий рядок бренду для сторінки деталей — без list_brands і без усіх звітів."""
+    name = (brand or "").strip()
+    status = load_brand_status().get(name) or {}
+    catalog_count = len(catalog_for_brand(name))
+    last_at = status.get("last_parsed_at")
+    if not last_at:
+        header = store.load_report_header(brand_slug(name)) or {}
+        last_at = header.get("generated_at")
+    disabled = disabled_brand_set()
+    return {
+        "name": name,
+        "slug": brand_slug(name),
+        "catalog_count": catalog_count,
+        "parsed_count": status.get("total"),
+        "last_parsed_at": last_at,
+        "state": (status.get("state") or "").strip() or "never",
+        "error": status.get("error"),
+        "enabled": name.lower() not in disabled,
+        "url": f"/parser/brands/{quote(brand_slug(name), safe='')}",
+    }
+
+
 def _brand_key(name: str) -> str:
     text = (name or "").replace("\u00a0", " ").strip().lower()
     return re.sub(r"\s+", " ", text)
@@ -1152,7 +1180,6 @@ def load_catalog(*, force: bool = False) -> list[dict]:
         fallback = _normalize_catalog_items(data if isinstance(data, list) else [])
         _CATALOG_CACHE["items"] = fallback
         _CATALOG_CACHE["at"] = now
-        _BRANDS_CACHE["at"] = 0.0
         return list(fallback)
 
     try:
@@ -1161,7 +1188,6 @@ def load_catalog(*, force: bool = False) -> list[dict]:
             normalized = _normalize_catalog_items(items)
             _CATALOG_CACHE["items"] = normalized
             _CATALOG_CACHE["at"] = now
-            _BRANDS_CACHE["at"] = 0.0
             return list(normalized)
     except Exception:
         logger.exception("Failed to load parser catalog from products feed DB")
@@ -1170,7 +1196,6 @@ def load_catalog(*, force: bool = False) -> list[dict]:
     fallback = _normalize_catalog_items(data if isinstance(data, list) else [])
     _CATALOG_CACHE["items"] = fallback
     _CATALOG_CACHE["at"] = now
-    _BRANDS_CACHE["at"] = 0.0
     return list(fallback)
 
 
@@ -1180,7 +1205,7 @@ def replace_catalog(products: list[dict]) -> dict:
     store.save_catalog_products(rows)
     _CATALOG_CACHE["items"] = list(rows)
     _CATALOG_CACHE["at"] = time.monotonic()
-    _BRANDS_CACHE["at"] = 0.0
+    _invalidate_read_caches()
     return {"ok": True, "count": len(rows)}
 
 
@@ -1204,10 +1229,6 @@ def catalog_for_brand(brand: str) -> list[dict]:
 
 def merge_brand_rows(brand: str, report: dict | None) -> list[dict]:
     """Усі товари бренду з фіда + дані останнього парсингу (якщо є)."""
-    try:
-        sync_brand_coverage_status(brand, report)
-    except Exception:
-        logger.exception("Failed to sync coverage status for %s", brand)
     catalog = catalog_for_brand(brand)
     report_rows = (report or {}).get("rows") or []
     by_id: dict[Any, dict] = {}
@@ -1461,8 +1482,13 @@ def _reconcile_brand_status(
     *,
     brands: list[str] | None = None,
     job_error: str | None = None,
+    check_partial: bool = False,
 ) -> None:
-    """Скидає залиплі running/error/partial, якщо у SQLite уже є звіт або job не активний."""
+    """Скидає залиплі running/error, якщо у SQLite уже є звіт або job не активний.
+
+    Partial з повним load_brand_report тут не чіпаємо: під час прогону 134 хвости
+    вантажили ~530 тис. магазинів і сторінка бренду чекала десятки секунд.
+    """
     running_brands = {
         (job.get("brand") or "").strip().lower()
         for job in _running_parser_jobs()
@@ -1476,6 +1502,8 @@ def _reconcile_brand_status(
             st = dict(status.get(brand) or {})
             prev_state = (st.get("state") or "").strip()
             if prev_state not in ("running", "error", "partial"):
+                continue
+            if prev_state == "partial" and not check_partial:
                 continue
             rep = report_index.get(brand) or {}
             parsed = int(rep.get("parsed_count") or st.get("total") or 0)
@@ -1721,10 +1749,10 @@ def list_brands() -> list[dict]:
         counts[brand] = counts.get(brand, 0) + 1
     report_index = _reports_stats_by_brand()
     status = load_brand_status()
-    # Легкий reconcile залиплих running/error — без масового load_brand_report по всіх брендах
-    # (coverage sync робимо після job / у нічній ротації, інакше /parser/brands «глючить»).
+    # Лише залиплі running/error. Partial і повні звіти — після job / у ротації,
+    # інакше під час прогону кожен список брендів вантажить усі хвости.
     if any((row.get("state") or "") in ("running", "error") for row in status.values()):
-        _reconcile_brand_status(report_index, counts)
+        _reconcile_brand_status(report_index, counts, check_partial=False)
         status = load_brand_status()
     disabled = disabled_brand_set()
     out = []
@@ -2313,17 +2341,59 @@ def prior_shop_map_for_parse(brand: str | None) -> dict:
     return build_prior_shop_map(report)
 
 
+def _reset_brand_report_cache_if_needed() -> None:
+    global _BRAND_REPORT_CACHE_DB
+    key = str(store.DB_PATH)
+    if key != _BRAND_REPORT_CACHE_DB:
+        _BRAND_REPORT_CACHE.clear()
+        _BRAND_REPORT_CACHE_DB = key
+
+
+def _cached_brand_report(slug: str, saved_at: float) -> dict | None:
+    with _BRAND_REPORT_LOCK:
+        _reset_brand_report_cache_if_needed()
+        item = _BRAND_REPORT_CACHE.get(slug)
+        if not item or float(item.get("saved_at") or 0) != float(saved_at or 0):
+            return None
+        _BRAND_REPORT_CACHE.move_to_end(slug)
+        report = item.get("report")
+        return report if isinstance(report, dict) else None
+
+
+def _store_brand_report_cache(slug: str, report: dict) -> None:
+    with _BRAND_REPORT_LOCK:
+        _reset_brand_report_cache_if_needed()
+        _BRAND_REPORT_CACHE[slug] = {
+            "saved_at": float(report.get("_saved_at") or 0),
+            "report": report,
+        }
+        _BRAND_REPORT_CACHE.move_to_end(slug)
+        while len(_BRAND_REPORT_CACHE) > _BRAND_REPORT_CACHE_MAX:
+            _BRAND_REPORT_CACHE.popitem(last=False)
+
+
 def load_brand_report(brand: str) -> dict | None:
-    data = store.load_report(brand_slug(brand))
+    slug = brand_slug(brand)
+    saved_at = store.report_saved_at(slug)
+    cached = _cached_brand_report(slug, saved_at) if saved_at else None
+    if cached is not None:
+        return cached
+    data = store.load_report(slug)
     if isinstance(data, dict) and data.get("rows"):
+        _store_brand_report_cache(slug, data)
         return data
+    full_saved = store.report_saved_at(store.FULL_SCOPE)
+    full_key = f"{store.FULL_SCOPE}:{slug}"
+    cached = _cached_brand_report(full_key, full_saved) if full_saved else None
+    if cached is not None:
+        return cached
     full = store.load_report(store.FULL_SCOPE)
     if not isinstance(full, dict):
         return None
     rows = [r for r in (full.get("rows") or []) if (r.get("brand") or "").strip() == brand]
     if not rows:
         return None
-    return {
+    sliced = {
         "generated_at": full.get("generated_at"),
         "started_at": full.get("started_at"),
         "total": len(rows),
@@ -2332,6 +2402,8 @@ def load_brand_report(brand: str) -> dict | None:
         "source": "full_report",
         "_saved_at": full.get("_saved_at") or 0,
     }
+    _store_brand_report_cache(full_key, sliced)
+    return sliced
 
 
 def _slim_near(items: Any, limit: int = 2) -> list[dict]:

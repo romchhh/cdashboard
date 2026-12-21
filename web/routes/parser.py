@@ -181,18 +181,19 @@ async def parser_brand_detail(request: Request, brand_slug: str):
     error = request.query_params.get("error")
 
     def _build():
-        brands = ps.list_brands()
-        brand = ps.brand_from_slug(brand_slug, [b["name"] for b in brands])
+        brand_names = ps.catalog_brand_names()
+        brand = ps.brand_from_slug(brand_slug, brand_names)
         if not brand:
             return None
         report = ps.load_brand_report(brand)
-        brand_info = next((b for b in brands if b["name"] == brand), None)
+        brand_info = ps.brand_page_info(brand)
         rows = ps.merge_brand_rows(brand, report)
         shop_cols = list(ps.site_names())
         return _ctx(
             request,
             page="brand",
-            brands=brands,
+            need_brands=False,
+            brands=[{"name": name} for name in brand_names],
             brand=brand,
             brand_info=brand_info,
             report={"ok": True} if report and report.get("rows") else None,

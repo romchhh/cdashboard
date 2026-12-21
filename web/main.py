@@ -2,6 +2,7 @@
 
 from contextlib import asynccontextmanager
 import logging
+import threading
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exception_handlers import http_exception_handler as default_http_exception_handler
@@ -91,6 +92,18 @@ async def lifespan(app: FastAPI):
         logger.warning(
             "Планувальник вимкнено (ENABLE_SCHEDULER). Автосинк Mono/NovaPay не працює."
         )
+
+    def _warm_parser_catalog() -> None:
+        try:
+            from web import parser_service as ps
+
+            ps.load_catalog()
+            logger.info("Каталог парсера прогріто в кеші")
+        except Exception:
+            logger.exception("Не вдалося прогріти каталог парсера")
+
+    threading.Thread(target=_warm_parser_catalog, name="parser-catalog-warm", daemon=True).start()
+
 
     yield
 

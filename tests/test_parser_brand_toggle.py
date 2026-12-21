@@ -292,3 +292,64 @@ def test_search_history_roundtrip(tmp_path, monkeypatch):
     assert again[0]["results"][0]["price"] == 12
     ps.save_history([])
     assert ps.load_history() == []
+
+
+def test_list_brands_skips_partial_report_loads(tmp_path, monkeypatch):
+    _paths(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        ps,
+        "load_catalog",
+        lambda force=False: [{"brand": "Academie", "id": 1}, {"brand": "Anua", "id": 2}],
+    )
+    ps.store.save_report(
+        "academie",
+        {
+            "generated_at": "2026-12-21T10:00:00",
+            "rows": [{"id": 1, "brand": "Academie", "shops": {"Makeup": {"status": "match", "price": 10}}}],
+        },
+    )
+    ps._update_brand_status("Academie", state="partial", total=1)
+    ps._update_brand_status("Anua", state="running")
+    ps.store.save_job({"state": "running", "brand": "Anua", "lane": "local", "updated_epoch": 1})
+    calls = {"n": 0}
+    original = ps.load_brand_report
+
+    def _count(brand):
+        calls["n"] += 1
+        return original(brand)
+
+    monkeypatch.setattr(ps, "load_brand_report", _count)
+    ps._BRANDS_CACHE["items"] = None
+    ps._BRANDS_CACHE["at"] = 0.0
+    ps._STATS_CACHE["index"] = None
+    ps._STATS_CACHE["at"] = 0.0
+    rows = ps.list_brands()
+    assert {row["name"] for row in rows} == {"Academie", "Anua"}
+    assert calls["n"] == 0
+    assert ps.load_brand_status()["Academie"]["state"] == "partial"
+
+
+def test_brand_report_cache_reloads_after_save(tmp_path, monkeypatch):
+    _paths(tmp_path, monkeypatch)
+    ps._BRAND_REPORT_CACHE.clear()
+    ps.store.save_report(
+        "academie",
+        {
+            "generated_at": "2026-12-21T10:00:00",
+            "rows": [{"id": 7, "brand": "Academie", "name": "Cream", "shops": {}}],
+        },
+    )
+    first = ps.load_brand_report("Academie")
+    second = ps.load_brand_report("Academie")
+    assert first is second
+    assert first["rows"][0]["name"] == "Cream"
+    ps.store.save_report(
+        "academie",
+        {
+            "generated_at": "2026-12-21T11:00:00",
+            "rows": [{"id": 7, "brand": "Academie", "name": "Serum", "shops": {}}],
+        },
+    )
+    fresh = ps.load_brand_report("Academie")
+    assert fresh["rows"][0]["name"] == "Serum"
+    assert fresh is not first
