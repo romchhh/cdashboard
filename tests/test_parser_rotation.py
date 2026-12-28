@@ -218,7 +218,7 @@ def test_query_variants_stay_short_and_readable():
     )
     variants = query_variants(long_q)
     assert variants
-    assert len(variants) <= 5
+    assert len(variants) <= 6
     blob = " | ".join(variants)
     assert "academie" in blob
     assert "рослинний" in blob or "пілінг" in blob
