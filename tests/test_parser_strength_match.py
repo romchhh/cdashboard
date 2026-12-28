@@ -97,6 +97,34 @@ def test_query_variants_include_strength_aliases():
     assert any(v.endswith(" 24") or v.endswith(" retinal 24") for v in percent_q)
     number_q = cp.query_variants("Medik8 Crystal Retinal 24")
     assert any("0,24%" in v or "0.24%" in v for v in number_q)
+    feed_q = cp.query_variants(
+        "Medik8 Crystal Retinal 3 Нічна крем-сироватка з ретиналем 0,03% 08520"
+    )
+    assert any("0,03%" in v or "0.03%" in v for v in feed_q)
+
+
+def test_parse_price_ignores_volume_before_currency():
+    assert cp.parse_price("30 мл 3 250 ₴") == 3250.0
+    assert cp.parse_price("15 мл 2 650 ₴") == 2650.0
+    assert cp.parse_price("1 600 грн") == 1600.0
+
+
+def test_feed_cream_serum_matches_shop_serum_title():
+    assert (
+        _score(
+            "Medik8 Crystal Retinal 3 Нічна крем-сироватка з ретиналем 0,03% 08520",
+            "Medik8 Crystal Retinal 3 Night Serum 30ml",
+        )
+        >= 0.58
+    )
+    assert cp.kinds_compatible(
+        "Medik8 Crystal Retinal 3 Нічна крем-сироватка з ретиналем 0,03%",
+        "Нічна сироватка Medik8 Crystal Retinal 3",
+    )
+    assert not cp.kinds_compatible(
+        "Sesderma Reti Age Facial Antiaging Cream",
+        "Sesderma Reti Age Facial Antiaging Serum",
+    )
 
 
 def test_prefer_option_keeps_strength_price():

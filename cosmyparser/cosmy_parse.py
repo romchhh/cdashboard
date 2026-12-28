@@ -870,7 +870,7 @@ SITES = [
         card_selector="div.product-layout",
         card_title=".ds-module-title, a[title]",
         card_title_attr="title",
-        card_price=".ds-module-price, .price",
+        card_price=".ds-price-new, .ds-module-price, .price",
         card_link="a[href*='cosmetics'], a[href]:not([href*='javascript'])",
         card_image="img",
     ),
@@ -966,7 +966,7 @@ SITES = [
         card_selector="div.product-layout, .ds-module-item",
         card_title=".ds-module-title, a[title]",
         card_title_attr="title",
-        card_price=".ds-module-price, .price",
+        card_price=".ds-price-new, .ds-module-price, .price",
         card_link="a[href]:not([href*='javascript'])",
         card_image="img",
     ),
@@ -2559,6 +2559,50 @@ def _soft_covered_extras(query: str, title: str, extras: set) -> set:
     return keep
 
 
+_PACK_KIT_RE = re.compile(r"\bkit\b", flags=re.IGNORECASE)
+
+
+def _kit_sku_conflict(query: str, title: str, url: str = "") -> bool:
+    """Firm Favourites і Firm Favourites Kit — різні набори."""
+    q_kit = bool(_PACK_KIT_RE.search(normalize_text(query)))
+    t_kit = bool(_PACK_KIT_RE.search(normalize_text(f"{title} {url}")))
+    return q_kit != t_kit
+
+
+def _soften_pack_modifiers(
+    q_blob: str,
+    t_blob: str,
+    q_groups: set,
+    t_groups: set,
+    groups: set,
+    *,
+    missing: bool,
+) -> set:
+    """Дует / набір / duo — та сама фасовка. Kit лишається окремим SKU, якщо його немає в запиті."""
+    pack = {"set", "duo"}
+    if not (groups & pack):
+        return groups
+    q_kit = bool(_PACK_KIT_RE.search(q_blob))
+    t_kit = bool(_PACK_KIT_RE.search(t_blob))
+    q_pack = bool(q_groups & pack) or (" дует" in q_blob) or (" дуо" in q_blob)
+    t_pack = bool(t_groups & pack) or (" дует" in t_blob) or (" дуо" in t_blob)
+    softened = set(groups)
+    if missing:
+        # Kit у запиті без kit у назві — інший SKU. Набір↔дует на картці можна опустити
+        # лише якщо картка теж позначена як набір/дует.
+        if q_kit and not t_kit:
+            return softened
+        if q_pack and t_pack:
+            softened -= pack
+        return softened
+    # Зайвий «набір» на картці дуету не робить інший SKU; kit без kit у запиті — робить.
+    if t_kit and not q_kit:
+        return softened
+    if q_pack:
+        softened -= pack
+    return softened
+
+
 def extra_modifiers(query: str, *texts: str) -> set:
     """Групи ознак, які є в назві конкурента, але відсутні в запиті."""
     q_blob = f" {normalize_text(query)} "
@@ -2568,6 +2612,7 @@ def extra_modifiers(query: str, *texts: str) -> set:
     if SPF_FACTOR_RE.search(query or "") or SPF_RE.search(query or ""):
         q_groups.add("sun")
     extras = t_groups - q_groups
+    extras = _soften_pack_modifiers(q_blob, t_blob, q_groups, t_groups, extras, missing=False)
     # «для обличчя і тіла» — універсальний засіб, а не окремий товар для тіла.
     if "body" in extras and re.search(r"\b(face|facial)\b| облич| лиц", t_blob):
         extras.discard("body")
@@ -2586,6 +2631,7 @@ def missing_modifiers(query: str, *texts: str) -> set:
     q_groups = _group_hits(q_blob, set(q_blob.split()))
     t_groups = _group_hits(t_blob, set(t_blob.split()))
     missing = (q_groups - t_groups) & REQUIRED_MODIFIER_GROUPS
+    missing = _soften_pack_modifiers(q_blob, t_blob, q_groups, t_groups, missing, missing=True)
     # Шампунь уже означає догляд за волоссям: «Scalp … Shampoo» ≠ інша зона, якщо в картці просто Shampoo.
     if "hair" in missing and re.search(r"\b(shampoo|шампун|conditioner|кондиціонер)", q_blob):
         missing.discard("hair")
@@ -2621,6 +2667,17 @@ def _supplement_signal(text: str) -> bool:
     return False
 
 
+def _harmonize_cream_serum_kinds(q_kinds: set, t_kinds: set) -> tuple[set, set]:
+    """«Крем-сироватка» у фіді — та сама форма, що «сироватка» або «крем» у магазині."""
+    hybrid = {"cream", "serum"}
+    q_kinds, t_kinds = set(q_kinds), set(t_kinds)
+    if hybrid <= q_kinds and (t_kinds & hybrid):
+        t_kinds |= hybrid
+    if hybrid <= t_kinds and (q_kinds & hybrid):
+        q_kinds |= hybrid
+    return q_kinds, t_kinds
+
+
 def kinds_compatible(query: str, title: str) -> bool:
     q_kinds, t_kinds = product_kinds(query), product_kinds(title)
     q_oral = bool(q_kinds & _ORAL_KINDS) or _supplement_signal(query)
@@ -2634,6 +2691,7 @@ def kinds_compatible(query: str, title: str) -> bool:
         return False
     if not q_kinds or not t_kinds:
         return True
+    q_kinds, t_kinds = _harmonize_cream_serum_kinds(q_kinds, t_kinds)
     for left, right in KIND_CONFLICTS:
         if q_kinds & left and t_kinds & right and not (t_kinds & left):
             return False
@@ -2825,13 +2883,18 @@ def _strength_search_aliases(query: str) -> list[str]:
     pcts = [key[2:] for key in keys if key.startswith("p:")]
     has_percent = bool(extract_specs(query)["percents"])
     aliases = []
-    if has_percent:
+    if _is_retinoid_text(query):
+        # Фід часто пише і «3», і «0,03%»; магазин індексує лише один запис.
         for number in nums:
             aliases.append(f"{base} {number}")
-    elif _is_retinoid_text(query):
         for pct in pcts:
             aliases.append(f"{base} {pct.replace('.', ',')}%")
-            aliases.append(f"{base} {pct}%")
+            dotted = f"{base} {pct}%"
+            if dotted not in aliases:
+                aliases.append(dotted)
+    elif has_percent:
+        for number in nums:
+            aliases.append(f"{base} {number}")
     return aliases
 
 
@@ -4859,9 +4922,25 @@ def parse_price(value) -> Optional[float]:
             return float(thousands.group(1).replace(",", ""))
         except ValueError:
             return None
+    # «30 мл 3 250 ₴»: обʼєм не ціна. Сума з валютою надійніша за перше число.
+    currency = re.findall(
+        r"(\d[\d\s]{0,8}(?:[.,]\d{1,2})?)\s*(?:грн|₴|uah)",
+        text,
+        flags=re.IGNORECASE,
+    )
+    priced: list[float] = []
+    for raw in currency:
+        try:
+            priced.append(float(raw.replace(" ", "").replace(",", ".")))
+        except ValueError:
+            continue
+    for price in priced:
+        if price > 0:
+            return price
     # Кілька чисел («0 ₴ 2 022 ₴» або «1450 грн 1700 грн») — перше валідне > 0
     # (акційна / поточна зазвичай йде першою; 0 з old-price пропускаємо).
-    matches = re.findall(r"(\d[\d\s]{0,8}(?:[.,]\d{1,2})?)", text)
+    cleaned = VOLUME_RE.sub(" ", text)
+    matches = re.findall(r"(\d[\d\s]{0,8}(?:[.,]\d{1,2})?)", cleaned)
     parsed: list[float] = []
     for raw in matches:
         try:
@@ -6584,6 +6663,8 @@ def candidate_score(query: str, product: dict, *, trust_brand_context: bool = Fa
     if _line_code_conflict(query, title, url) or _model_number_conflict(query, title, url):
         return 0.0
     if _short_sku_conflict(query, title, url):
+        return 0.0
+    if _kit_sku_conflict(query, title, url):
         return 0.0
     if not _name_supported(query, title, url):
         return 0.0

@@ -85,6 +85,41 @@ CASES = [
     ("Medik8 Crystal Retinal 24", "Нічна сироватка Medik8 Crystal Retinal 0.24% 30ml", True),
     ("Medik8 Crystal Retinal 24", "Medik8 Кристал Ретиналь 24", True),
     ("Medik8 Crystal Retinal 24", "MEDIK8 CRYSTAL RETINAL 24 Night Serum", True),
+    (
+        "Medik8 Crystal Retinal 3 Нічна крем-сироватка з ретиналем 0,03% 08520",
+        "Medik8 Нічна сироватка зі стабільним ретиналем Crystal Retinal 3 30ml",
+        True,
+    ),
+    (
+        "Medik8 Crystal Retinal 3 Нічна крем-сироватка з ретиналем 0,03% 08520",
+        "Medik8 Нічна сироватка зі стабільним ретиналем Crystal Retinal 6 30ml",
+        False,
+    ),
+    (
+        "Medik8 R-Retinoate Day-Night eye serum Крем-сироватка з рітініл ретіноатом навколо очей 08220",
+        "Medik8 R-Retinoate Day & Night Eye Serum - Денна та нічна сироватка навколо очей",
+        True,
+    ),
+    (
+        "Medik8 R-Retinoate Day-Night eye serum Крем-сироватка з рітініл ретіноатом навколо очей 08220",
+        "Medik8 R-Retinoate Day & Night",
+        False,
+    ),
+    (
+        "Medik8 Firm Favourites Дует для ліфтингу та омолодження шкіри 115195",
+        "Medik8 Firm Favourites - Набір для ліфтингу, омолодження та відновлення шкіри",
+        True,
+    ),
+    (
+        "Medik8 Firm Favourites Дует для ліфтингу та омолодження шкіри 115195",
+        "Medik8 Firm Favourites Kit",
+        False,
+    ),
+    (
+        "Medik8 Firm Favourites Kit Набір для зволоження та посилення пружності шкіри 113167",
+        "Medik8 Firm Favourites - Набір для ліфтингу",
+        False,
+    ),
     ("Medik8 Crystal Retinal 24", "Medik8 Crystal Retinal 20", False),
     ("Medik8 Crystal Retinal 24", "Medik8 Crystal Retinal 0,2%", False),
     ("Medik8 Crystal Retinal 10", "Medik8 Crystal Retinal 0,1%", True),

@@ -389,8 +389,10 @@
     });
     if (!list.length) {
       var hint = 'немає бренду в магазинах';
+      var recorded = SITES.filter(function (s) { return !!(r.shops || {})[s]; }).length;
       if (r.unfinished) hint = 'ще не парсилось';
       else if (r.partial) hint = 'шукаю…';
+      else if (!an.brandShops && recorded && recorded < Math.max(12, Math.floor(SITES.length * 0.45))) hint = 'ще не парсилось';
       else if (an.brandShops && an.dead) hint = 'немає збігу · частина сайтів не відповіла';
       else if (an.brandShops) hint = 'товар не знайдено';
       else if (an.dead) hint = 'сайти не відповіли';

@@ -733,6 +733,33 @@ def test_real_not_found_stays_finished():
     assert ps.row_search_finished(row) is True
 
 
+def test_thin_no_brand_coverage_stays_unfinished(monkeypatch):
+    import web.parser_service as ps
+
+    monkeypatch.setattr(ps, "site_names", lambda: [f"Shop{i}" for i in range(40)])
+    row = {
+        "id": 13,
+        "shops": {
+            "Lullaby": {"status": "no_brand"},
+            "Top Beauty": {"status": "no_brand"},
+            "DeadSea": {"status": "no_brand"},
+        },
+    }
+    assert ps.row_brand_absent_coverage_thin(row) is True
+    ps.mark_row_coverage_state(row)
+    assert row["unfinished"] is True
+    assert ps.row_search_finished(row) is False
+
+    full = {
+        "id": 14,
+        "shops": {f"Shop{i}": {"status": "no_brand"} for i in range(40)},
+    }
+    assert ps.row_brand_absent_coverage_thin(full) is False
+    ps.mark_row_coverage_state(full)
+    assert full["unfinished"] is False
+    assert ps.row_search_finished(full) is True
+
+
 def test_brand_still_has_unfinished_after_chunk(monkeypatch):
     import web.parser_service as ps
 

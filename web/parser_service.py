@@ -1987,6 +1987,27 @@ def retain_previous_shop_hits(row: dict, prev: dict | None, *, parsed_at: str | 
     return False
 
 
+def row_brand_absent_coverage_thin(row: dict | None) -> bool:
+    """Кілька no_brand і жодного магазину з брендом — обхід зірвався, це не «бренду немає»."""
+    if not isinstance(row, dict):
+        return False
+    shops = row.get("shops")
+    if not isinstance(shops, dict) or not shops:
+        return False
+    try:
+        expected = len(site_names())
+    except Exception:
+        expected = 0
+    if expected < 10:
+        return False
+    if len(shops) >= max(12, int(expected * 0.45)):
+        return False
+    return all(
+        isinstance(info, dict) and str(info.get("status") or "") == "no_brand"
+        for info in shops.values()
+    )
+
+
 def mark_row_coverage_state(row: dict) -> dict:
     """Порожній рядок і обріз дедлайном ще не парсились. Живі відповіді вже в таблиці."""
     if not isinstance(row, dict):
@@ -2008,6 +2029,10 @@ def mark_row_coverage_state(row: dict) -> dict:
         row["unfinished"] = True
         row["partial"] = False
         return row
+    if row_brand_absent_coverage_thin(row):
+        row["unfinished"] = True
+        row["partial"] = False
+        return row
     row["unfinished"] = False
     row["partial"] = False
     return row
@@ -2022,6 +2047,8 @@ def row_search_finished(row: dict) -> bool:
         return True
     shops = row.get("shops")
     if not isinstance(shops, dict) or not shops:
+        return False
+    if row_brand_absent_coverage_thin(row):
         return False
     return not row_shop_coverage_failed(row)
 
