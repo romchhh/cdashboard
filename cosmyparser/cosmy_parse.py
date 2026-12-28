@@ -154,7 +154,7 @@ KIND_TOKENS = {
     "milk": ("milk", "lait", "молочко"),
     "stick": ("stick", "стік", "стик"),
     "balm": ("balm", "бальзам"),
-    "brush": ("brush", "brush-on", "щітк", "кист"),
+    "brush": ("brush", "brush-on", "щітк", "кист", "гребін", "расчес"),
     "powder": ("powder", "пудра", "розсипчаст"),
     "mascara": ("mascara", "туш"),
     "wipe": ("wipe", "wipes", "серветк"),
@@ -234,6 +234,12 @@ BRAND_ALIASES = {
     "holyland": ["holy land", "holyland", "холі ленд", "холиленд"],
     "americancrew": ["american crew", "americancrew", "american-crew", "американ крю", "американcrew"],
     "labonita": ["labonita", "la bonita", "лабоніта", "лабонита"],
+    "cos de baha": ["cos de baha", "cosdebaha", "кос де баха", "кос де бага"],
+    "ag skin dermocosmetics": [
+        "ag skin", "agskin", "ag skin dermocosmetics", "agskindermocosmetics",
+        "аг скін", "аг скин",
+    ],
+    "rare paris": ["rare paris", "rareparis"],
 }
 # Якщо в назві конкурента є ознака з групи, а в запиті немає жодного слова з цієї ж групи —
 # це інший товар лінійки (крем для очей замість крему для обличчя, пробник, набір тощо).
@@ -243,7 +249,7 @@ MODIFIER_GROUPS = {
     "body": ("body", "тіла", "тела", "тіло", "тело"),
     "hand": ("hand", "hands", "рук"),
     "lip": ("lip", "lips", "губ"),
-    "hair": ("hair", "scalp", "волос", "шкіри голови", "кожи головы", "seskavel"),
+    "hair": ("hair", "scalp", "волос", "шкіри голови", "кожи головы", "seskavel", "гребін", "расчес"),
     "sample": ("sample", "mini", "travel", "пробник", "міні", "мини", "tester", "тестер"),
     "set": ("set", "kit", "набір", "набор", "komplekt", "multipack"),
     "duo": ("2в1", "2in1", "2 in 1", "duo"),
@@ -282,7 +288,7 @@ DESCRIPTOR_TOKENS = {
     "formula", "concentrate", "spray", "mist", "milk", "oil", "mask", "toner",
     "tonic", "balm", "stick", "drops", "ampoules", "ampoule", "contour",
     "repair", "protective", "protection", "sensitive", "all", "types",
-    "body", "scalp", "hair", "day", "effect",
+    "body", "scalp", "hair", "day", "effect", "ecological", "cellulose",
     "lash", "lashes", "eyebrow", "eyebrows", "brow", "growth", "booster",
 }
 # Прикметники, які магазин вставляє в ту саму назву («Ceramic», «Rejuvenating», «Antiwrinkle»).
@@ -305,6 +311,8 @@ TOKEN_ALIASES = {
     "mask": {"masque"},
     "hyaluronic": {"ha"},
     "ha": {"hyaluronic"},
+    "azlaic": {"azelaic"},
+    "azelaic": {"azlaic"},
     "intense": {"intence"},
     "intence": {"intense"},
     "alpha": {"альфа"},
@@ -312,6 +320,8 @@ TOKEN_ALIASES = {
     "restructuring": {"dixidox"},
     "soap": {"wash"},
     "wash": {"soap"},
+    "rinse": {"conditioner"},
+    "conditioner": {"rinse"},
 }
 # Слова форми/призначення, які не роблять товар іншим, навіть якщо їх немає в запиті.
 GENERIC_FORM_TOKENS = {
@@ -346,6 +356,20 @@ CYRILLIC_HINTS = {
     "гиалурон": "hyaluronic",
     "пептид": "peptide", "колаген": "collagen", "вітамін": "vitamin",
     "витамин": "vitamin",
+    "гідрохінон": "hydroquinone", "гидрохинон": "hydroquinone",
+    "азелаїн": "azelaic", "азелеїн": "azelaic", "азелаин": "azelaic", "азелеин": "azelaic",
+    "бакучіол": "bakuchiol", "бакучиол": "bakuchiol",
+    "галактоміс": "galactomyces", "галактомис": "galactomyces",
+    "кофеїн": "caffeine", "кофеин": "caffeine",
+    "транексам": "tranexamic",
+    "пантенол": "panthenol",
+    "цинк": "zinc",
+    "арбутин": "arbutin",
+    "саліцил": "salicylic", "салицил": "salicylic",
+    "глікол": "glycolic", "гликол": "glycolic",
+    "центел": "centella",
+    "пілінг": "peeling", "пилинг": "peeling",
+    "кондиціонер": "conditioner", "кондиционер": "conditioner",
 }
 # Слова лінійки в одному бренді: якщо є в запиті, інша в назві — інший SKU (не штраф за «зайві» SPF/опис).
 LINE_DISCRIMINATORS: dict[str, tuple[str, ...]] = {
@@ -2391,6 +2415,387 @@ _SHORT_SKU_TOKENS = {
 }
 
 
+_CDB_CODE_RE = re.compile(
+    r"(?<![a-z0-9])("
+    r"az15|t15|l1|l2|l3|a5|"
+    r"hb|nt|cn|lh|lt|gn|nd|nz|rs|ss|rt|va|vm|ab|gs|az|"
+    r"ah|al|es|at|ct|ls|ch"
+    r")(?![a-z0-9])"
+)
+_CDB_ALIAS_FAMILIES = {
+    "az_unknown": {"az10"},
+    "zinc_unknown": {"n10"},
+}
+
+
+def _is_cdb(text: str) -> bool:
+    brand = extract_brand(text or "")
+    if brand in {"cos de baha", "cosdebaha"}:
+        return True
+    blob = normalize_text(text or "").replace(" ", "")
+    return "cosdebaha" in blob or "cosdebaha" in normalize_text(text or "")
+
+
+def _cdb_blob(text: str) -> str:
+    return f" {normalize_text(text or '')} "
+
+
+def _cdb_has(blob: str, *needles: str) -> bool:
+    """Латиниця лише цілим токеном: «aha» не має ловитись у «baha»."""
+    for needle in needles:
+        folded = normalize_text(needle)
+        if not folded:
+            continue
+        if folded.isascii() and " " not in folded:
+            if f" {folded} " in blob:
+                return True
+        elif folded in blob:
+            return True
+    return False
+
+
+def _cdb_codes(text: str) -> set:
+    if not text:
+        return set()
+    return {match.group(1) for match in _CDB_CODE_RE.finditer(normalize_text(text))}
+
+
+def _cdb_families(text: str) -> set:
+    """Сім'я SKU Cos De Baha: короткий код або актив + сила."""
+    blob = _cdb_blob(text)
+    codes = _cdb_codes(text)
+    families = set()
+    code_family = {
+        "l1": "l1", "l2": "l2", "l3": "l3",
+        "az15": "az15", "a5": "a5", "az": "az10",
+        "ab": "ab", "gs": "gs", "hb": "hb", "nt": "nt",
+        "nz": "nz20", "rs": "rs", "cn": "cn", "lh": "lh", "lt": "lt",
+        "gn": "gn", "nd": "nd", "rt": "rt", "va": "va", "vm": "vm",
+        "ah": "ah", "al": "al", "es": "es", "at": "at", "ct": "ct",
+        "ls": "lactic", "ss": "ss", "t15": "t15", "ch": "ch",
+    }
+    for code in codes:
+        families.add(code_family[code])
+
+    azelaic = _cdb_has(blob, " azelaic ", " azlaic ", " азелаїн", " азелеїн", " азелаин", " азелеин")
+    hinokitiol = _cdb_has(blob, " hinokitiol ", " хінокітіол", " хинокитиол")
+    bakuchiol = _cdb_has(blob, " bakuchiol ", " бакучіол", " бакучиол")
+    retinol = _cdb_has(blob, " retinol ", " ретинол")
+    tranexamic = _cdb_has(blob, " tranexamic ", " транексам")
+    niacinamide = _cdb_has(blob, " niacinamide ", " ніацинамід", " ниацинамид")
+    zinc = _cdb_has(blob, " zinc ", " цинк")
+    hyaluronic = _cdb_has(blob, " hyaluronic ", " гіалурон", " гиалурон")
+    centella = _cdb_has(blob, " centella ", " центел")
+    toner = _cdb_has(blob, " toner ", " тонер ", " тонік ", " тоник ")
+    serum = _cdb_has(blob, " serum ", " сироват", " сыворот", " серум ")
+    percents = {round(value, 3) for value in extract_specs(text)["percents"]}
+    numbers = set()
+    for token in normalize_text(text or "").split():
+        if token.isdigit():
+            numbers.add(int(token))
+    for raw in re.findall(r"\d+[.,]\d+", text or ""):
+        try:
+            numbers.add(float(raw.replace(",", ".")))
+        except ValueError:
+            pass
+
+    if bakuchiol and retinol and not ({"l1", "l2", "l3"} & families):
+        families.add("bakuchiol_retinol")
+    if retinol and not bakuchiol and (2.5 in numbers or 25 in numbers or " rs " in blob):
+        families.add("rs")
+    if retinol and tranexamic:
+        families.add("rt")
+    if _cdb_has(blob, " hydroquinone ", " гідрохінон", " гидрохинон"):
+        families.add("hb")
+    if azelaic and hinokitiol:
+        families.add("hinokitiol")
+    elif azelaic and (15 in numbers or 15.0 in percents):
+        families.add("az15")
+    elif azelaic and (5 in numbers or 5.0 in percents) and 15 not in numbers:
+        families.add("a5")
+    elif azelaic and (10 in numbers or 10.0 in percents):
+        families.add("az10")
+    elif azelaic and not families & {"az15", "a5", "az10", "hinokitiol", "at"}:
+        families.add("az_unknown")
+    if _cdb_has(blob, " peeling ", " пілінг", " пилинг") and (
+        " ab " in blob or " aha " in blob or " bha " in blob
+    ):
+        families.add("ab")
+    if toner and (_cdb_has(blob, " aha ", " bha ", " gs ") or " кислот" in blob) and not azelaic:
+        families.add("gs")
+    if niacinamide and toner and (5 in numbers or 5.0 in percents or " nt " in blob or " panthenol " in blob or " пантенол" in blob):
+        families.add("nt")
+    if niacinamide and zinc and (20 in numbers or 20.0 in percents or 4 in numbers or 4.0 in percents or " nz " in blob):
+        families.add("nz20")
+    elif niacinamide and zinc and (10 in numbers or 10.0 in percents):
+        families.add("n10")
+    elif niacinamide and zinc and not families & {"nz20", "n10"}:
+        families.add("zinc_unknown")
+    if _cdb_has(blob, " galactomyces ", " галактоміс", " галактомис"):
+        families.add("gn")
+    if _cdb_has(blob, " caffeine ", " кофеїн", " кофеин") and niacinamide:
+        families.add("cn")
+    if centella and hyaluronic and serum:
+        families.add("ch")
+    if centella and toner:
+        families.add("ct")
+    if hyaluronic and (_cdb_has(blob, " b5 ", " vitamin b5 ") or (4 in numbers or 4.0 in percents) and " vitamin " in blob):
+        families.add("b5")
+    if hyaluronic and _cdb_has(blob, " aloe ", " алое "):
+        families.add("ah")
+    low_ha = _cdb_has(blob, " низькомолекул", " низкомолекул", " lmw ")
+    if low_ha and hyaluronic and serum:
+        families.add("lh")
+    if low_ha and toner:
+        families.add("lt")
+    if (
+        hyaluronic
+        and serum
+        and not families & {"ch", "b5", "ah", "lh"}
+        and not centella
+    ):
+        families.add("ha")
+    if _cdb_has(blob, " msm "):
+        families.add("vm")
+    elif _cdb_has(blob, " vitamin c ", " вітамін с", " витамин с", " vitamin c") and (15 in numbers or 15.0 in percents):
+        families.add("va")
+    if tranexamic and not retinol and (15 in numbers or 15.0 in percents or " glutathione " in blob or " глутатіон" in blob):
+        families.add("t15")
+    elif tranexamic and not retinol and (10 in numbers or 10.0 in percents):
+        families.add("tx10")
+    elif tranexamic and toner and (3 in numbers or 3.0 in percents):
+        families.add("tx_toner")
+    elif tranexamic and serum and not retinol and not families & {"t15", "tx10"}:
+        families.add("tx_plain")
+    if _cdb_has(blob, " salicylic ", " саліцил", " салицил") and (4 in numbers or 4.0 in percents):
+        families.add("s4")
+    elif _cdb_has(blob, " salicylic ", " саліцил", " салицил") and serum and (2 in numbers or 2.0 in percents):
+        families.add("ss")
+    if _cdb_has(blob, " glycolic ", " глікол", " гликол"):
+        families.add("glycolic")
+    if _cdb_has(blob, " lactic ", " молочн"):
+        families.add("lactic")
+    if _cdb_has(blob, " arbutin ", " арбутин") and niacinamide:
+        families.add("arbutin_n")
+    if _cdb_has(blob, " matrixyl ", " матриксил", " матраксил") and niacinamide:
+        families.add("nd")
+    return families
+
+
+def _cdb_families_compatible(query_families: set, title_families: set) -> bool:
+    if query_families & title_families:
+        return True
+    for title_family in title_families:
+        if _CDB_ALIAS_FAMILIES.get(title_family, set()) & query_families:
+            return True
+    return False
+
+
+def _cdb_supports(query: str, title: str, url: str, query_families: set) -> bool:
+    title_families = _cdb_families(title_match_text(title, url))
+    if _cdb_families_compatible(query_families, title_families):
+        return True
+    blob = _cdb_blob(title_match_text(title, url))
+    hinted = _cyrillic_hint_tokens(title_match_text(title, url))
+    markers = {
+        "l1": ("bakuchiol", "l1"),
+        "l2": ("bakuchiol", "l2"),
+        "l3": ("bakuchiol", "l3"),
+        "bakuchiol_retinol": ("bakuchiol",),
+        "rs": ("retinol", "ретинол"),
+        "rt": ("tranexamic", "транексам"),
+        "hb": ("hydroquinone", "гідрохінон", "гидрохинон"),
+        "az15": ("azelaic", "azlaic", "азела", "азеле"),
+        "a5": ("azelaic", "azlaic", "азела", "азеле"),
+        "az10": ("azelaic", "azlaic", "азела", "азеле"),
+        "az_unknown": ("azelaic", "azlaic", "азела", "азеле"),
+        "hinokitiol": ("hinokitiol", "хінокіт", "хинокит"),
+        "ab": ("peeling", "пілінг", "пилинг", " ab "),
+        "gs": ("aha", "bha", " gs ", "кислот"),
+        "nt": ("niacinamide", "ніацинамід", "ниацинамид"),
+        "nz20": ("zinc", "цинк", " nz "),
+        "n10": ("zinc", "цинк"),
+        "zinc_unknown": ("zinc", "цинк"),
+        "gn": ("galactomyces", "галактоміс", "галактомис"),
+        "cn": ("caffeine", "кофеїн", "кофеин", " cn "),
+        "ch": ("centella", "центел"),
+        "ct": ("centella", "центел"),
+        "b5": ("b5",),
+        "ah": ("aloe", "алое"),
+        "lh": ("hyaluronic", "гіалурон", "гиалурон"),
+        "lt": ("hyaluronic", "гіалурон", "гиалурон"),
+        "ha": ("hyaluronic", "гіалурон", "гиалурон"),
+        "vm": ("msm",),
+        "va": ("vitamin c", "вітамін", "витамин"),
+        "t15": ("tranexamic", "транексам"),
+        "tx10": ("tranexamic", "транексам"),
+        "tx_toner": ("tranexamic", "транексам"),
+        "tx_plain": ("tranexamic", "транексам"),
+        "s4": ("salicylic", "саліцил", "салицил"),
+        "ss": ("salicylic", "саліцил", "салицил"),
+        "glycolic": ("glycolic", "глікол", "гликол"),
+        "lactic": ("lactic", "молочн"),
+        "arbutin_n": ("arbutin", "арбутин"),
+        "nd": ("matrixyl", "матриксил", "матраксил"),
+        "at": ("azelaic", "azlaic", "азела", "азеле", " at "),
+        "al": ("arbutin", "арбутин", " licorice ", "лакриц"),
+        "es": ("egf", "peptide", "пептид"),
+    }
+    for family in query_families:
+        for marker in markers.get(family, ()):
+            folded = normalize_text(marker)
+            if not folded:
+                continue
+            if folded.isascii() and " " not in folded:
+                if f" {folded} " in blob or folded in hinted:
+                    return True
+            elif folded in blob or folded in hinted:
+                return True
+    return False
+
+
+def _cdb_conflict(query: str, title: str, url: str = "") -> bool:
+    """L1 ≠ L2, AZ15 ≠ 10%, Retinol 2.5 ≠ Bakuchiol, HA ≠ B5."""
+    if not _is_cdb(query):
+        return False
+    query_families = _cdb_families(query)
+    if not query_families:
+        return False
+    title_text = title_match_text(title, url)
+    title_families = _cdb_families(title_text)
+    if title_families and not _cdb_families_compatible(query_families, title_families):
+        return True
+    if not title_families and not _cdb_supports(query, title, url, query_families):
+        return True
+    return False
+
+
+def _cdb_same_product(query: str, title: str, url: str = "") -> bool:
+    if not _is_cdb(query) or _cdb_conflict(query, title, url):
+        return False
+    query_families = _cdb_families(query)
+    title_families = _cdb_families(title_match_text(title, url))
+    return bool(query_families) and (
+        _cdb_families_compatible(query_families, title_families)
+        or _cdb_supports(query, title, url, query_families)
+    )
+
+
+def _cdb_search_aliases(query: str) -> list[str]:
+    if not _is_cdb(query):
+        return []
+    brand = "cos de baha"
+    families = _cdb_families(query)
+    aliases = []
+    mapping = {
+        "az15": f"{brand} azelaic acid 15",
+        "a5": f"{brand} azelaic acid 5",
+        "az10": f"{brand} azelaic acid 10",
+        "hb": f"{brand} hydroquinone serum",
+        "ab": f"{brand} ab peeling serum",
+        "gs": f"{brand} aha bha toner",
+        "nt": f"{brand} niacinamide 5 toner",
+        "nz20": f"{brand} niacinamide 20 zinc",
+        "n10": f"{brand} niacinamide 10 zinc",
+        "rs": f"{brand} retinol 2.5 serum",
+        "l1": f"{brand} l1 bakuchiol retinol",
+        "l2": f"{brand} l2 bakuchiol retinol",
+        "l3": f"{brand} l3 bakuchiol retinol",
+        "gn": f"{brand} galactomyces serum",
+        "cn": f"{brand} caffeine niacinamide",
+        "rt": f"{brand} retinol tranexamic",
+        "va": f"{brand} vitamin c 15",
+        "vm": f"{brand} vitamin c msm",
+        "ha": f"{brand} hyaluronic acid serum",
+        "b5": f"{brand} hyaluronic vitamin b5",
+        "ch": f"{brand} centella hyaluronic",
+    }
+    for family, alias in mapping.items():
+        if family in families:
+            aliases.append(alias)
+    return aliases
+
+
+def _is_ag_skin(text: str) -> bool:
+    blob = normalize_text(text)
+    return "ag skin" in blob or "agskin" in blob.replace(" ", "") or "аг скін" in blob or "аг скин" in blob
+
+
+def _ag_skin_serum_query(query: str) -> bool:
+    blob = normalize_text(query)
+    if "serum" not in blob and "сироват" not in blob:
+        return False
+    return ("3 types" in blob or "smart c" in blob) and ("vitamin c" in blob or "smart c" in blob or "вітамін" in blob)
+
+
+def _ag_skin_same_product(query: str, title: str, url: str = "") -> bool:
+    """Фід: 3 Types Of Vitamin C Face Serum. Магазин: Smart C Face Serum."""
+    if not _ag_skin_serum_query(query):
+        return False
+    hay = normalize_text(title_match_text(title, url))
+    if "smart c" not in hay and "smartc" not in hay.replace(" ", ""):
+        return False
+    if any(marker in hay for marker in ("cream", "крем", "milk", "молочк", "eye", "очей", "body", "тіла")):
+        return False
+    return "serum" in hay or "сироват" in hay or "сыворот" in hay
+
+
+def _ag_skin_conflict(query: str, title: str, url: str = "") -> bool:
+    if not _is_ag_skin(query) or not _ag_skin_serum_query(query):
+        return False
+    hay = normalize_text(title_match_text(title, url))
+    if "smart c" not in hay and "smartc" not in hay.replace(" ", ""):
+        return False
+    return any(marker in hay for marker in ("cream", "крем", "milk", "молочк", "eye cream"))
+
+
+def _moist_cyte_same(query: str, title: str, url: str = "") -> bool:
+    """Moist-Cyte Conditioner і магазинне Moist-Cyte Therapy — той самий кондиціонер."""
+    q_blob = f" {normalize_text(query)} "
+    t_blob = f" {normalize_text(title_match_text(title, url))} "
+    if " moist " not in q_blob or " cyte " not in q_blob:
+        return False
+    if " moist " not in t_blob or " cyte " not in t_blob:
+        return False
+    if " final " in t_blob and " finish " in t_blob:
+        return False
+    return (
+        " conditioner " in t_blob
+        or " therapy " in t_blob
+        or " кондиціонер " in t_blob
+        or " кондиционер " in t_blob
+    )
+
+
+def _rare_paris_glace_same(query: str, title: str, url: str = "") -> bool:
+    """Carbone Glace у фіді й Carbone Glacé / Purifying у магазині — одна лінійка."""
+    q_blob = normalize_text(query)
+    t_blob = normalize_text(title_match_text(title, url))
+    if "carbone" not in q_blob or "glace" not in q_blob:
+        return False
+    if "carbone" not in t_blob or not ({"glace", "glac"} & set(t_blob.split())):
+        return False
+    if ("creamy" in q_blob) != ("creamy" in t_blob):
+        return False
+    return kinds_compatible(query, title)
+
+
+def _ag_skin_search_aliases(query: str) -> list[str]:
+    if not _is_ag_skin(query):
+        return []
+    blob = normalize_text(query)
+    aliases = []
+    if _ag_skin_serum_query(query):
+        aliases.extend(["ag skin smart c face serum", "ag skin smart c serum", "ag skin 3 types vitamin c serum"])
+    elif "smart c" in blob and "eye" in blob:
+        aliases.append("ag skin smart c eye cream")
+    elif "smart c" in blob and ("milk" in blob or "body" in blob):
+        aliases.append("ag skin smart c body milk")
+    elif "smart c" in blob:
+        aliases.append("ag skin smart c face cream")
+    return aliases
+
+
 def _short_sku_conflict(query: str, title: str, url: str = "") -> bool:
     """Luxe / Gold / Baby відрізняють SKU, навіть якщо коротші за звичайне identity-слово."""
     q_blob = f" {normalize_text(query)} "
@@ -2404,8 +2809,32 @@ def _short_sku_conflict(query: str, title: str, url: str = "") -> bool:
     return False
 
 
+def _without_feed_articles(text: str) -> str:
+    """Артикул фіда 104942-2233 — не номер моделі Depot 101 чи Exosome Shot 2000."""
+    return re.sub(r"\b\d{5,7}(?:-\d{2,6})?\b", " ", text or "")
+
+
+def _url_model_text(url: str) -> str:
+    """З URL лишаємо номер моделі в назві товару, без id картки, обʼєму і хвоста s-001."""
+    if not url:
+        return ""
+    path = urlparse(url).path
+    slug = path.rstrip("/").split("/")[-1]
+    slug = re.sub(r"\.[a-z0-9]+$", "", slug, flags=re.I)
+    if not slug or slug.isdigit():
+        return ""
+    slug = slug.replace("_", "-")
+    slug = re.sub(r"^\d{4,7}-\d{1,2}-", "", slug)
+    slug = re.sub(r"^(?:\d{4,7}-)+", "", slug)
+    slug = re.sub(r"-s-\d{2,4}$", "", slug, flags=re.I)
+    text = re.sub(r"[-_]+", " ", slug)
+    text = VOLUME_RE.sub(" ", text)
+    text = re.sub(r"\b\d+(?:[.,]\d+)?\s*(?:h|g|ml|gr|мг|г)\b", " ", text, flags=re.I)
+    return text
+
+
 def _model_numbers(text: str) -> set:
-    blob = normalize_text(_scrub_match_text(text or ""))
+    blob = normalize_text(_scrub_match_text(_without_feed_articles(text or "")))
     found = set()
     for token in blob.split():
         if token.isdigit() and 2 <= len(token) <= 4 and token not in {"spf"}:
@@ -2416,7 +2845,9 @@ def _model_numbers(text: str) -> set:
 def _model_number_conflict(query: str, title: str, url: str = "") -> bool:
     """Depot 101 і Depot 100 — різні шампуні, навіть у спільній серії."""
     q_nums = _model_numbers(query)
-    t_nums = _model_numbers(f"{title} {url}")
+    t_nums = _model_numbers(title)
+    if url:
+        t_nums |= _model_numbers(_url_model_text(url))
     if not q_nums or not t_nums:
         return False
     return q_nums.isdisjoint(t_nums)
@@ -2470,6 +2901,10 @@ def _extra_distinct_tokens(query: str, title: str) -> set:
             continue
         if token in DESCRIPTOR_TOKENS or token in GENERIC_FORM_TOKENS or token in MARKETING_INSERTS:
             continue
+        if token == "therapy" and {"moist", "cyte"} <= q_tokens:
+            continue
+        if token == "purifying" and {"carbone", "glace"} <= q_tokens:
+            continue
         if TOKEN_ALIASES.get(token, set()) & q_tokens:
             continue
         if any(token in TOKEN_ALIASES.get(q, set()) for q in q_tokens):
@@ -2504,6 +2939,11 @@ def _query_has_mini(text: str) -> bool:
     return any(marker in blob for marker in (" mini ", " mini", " міні ", " мини ", " travel ", " пробник "))
 
 
+def _brush_like(text: str) -> bool:
+    blob = f" {normalize_text(text)} "
+    return any(marker in blob for marker in ("brush", "гребін", "расчес", "щітк", "щитк"))
+
+
 def _packaging_conflict(query: str, title: str, product: Optional[dict] = None) -> bool:
     """Міні/рефіл — інший SKU, навіть якщо назва лінійки збіглась."""
     title_pack = parse_packaging(title) or parse_packaging((product or {}).get("packaging") or "")
@@ -2513,7 +2953,8 @@ def _packaging_conflict(query: str, title: str, product: Optional[dict] = None) 
     if query_pack == "Refill" and title_pack and title_pack != "Refill":
         return True
     title_mini = _query_has_mini(title) or _query_has_mini((product or {}).get("title") or "")
-    if _query_has_mini(query) and not title_mini:
+    # «Міні-гребінець» — розмір щітки, а не пробник: магазин часто пише лише Folding Brush.
+    if _query_has_mini(query) and not title_mini and not _brush_like(query):
         return True
     if title_mini and not _query_has_mini(query) and "set" not in extra_modifiers(query, title):
         # Мініатюра без позначки в запиті — інша фасовка, не повний розмір.
@@ -2639,6 +3080,9 @@ def missing_modifiers(query: str, *texts: str) -> set:
         missing.discard("shampoo")
     if "tint" in missing and re.search(r"\bmake ?up\b|тональн", t_blob):
         missing.discard("tint")
+    # Міні-гребінець у фіді — компактна щітка, магазин не зобовʼязаний писати «міні».
+    if "sample" in missing and _brush_like(query):
+        missing.discard("sample")
     return missing
 
 
@@ -2857,6 +3301,14 @@ def _name_search_aliases(query: str) -> list[str]:
     latin = latin_product_name(query) or query
     low = fold_diacritics(latin).lower()
     aliases = []
+    aliases.extend(_cdb_search_aliases(query))
+    aliases.extend(_ag_skin_search_aliases(query))
+    if "final finish" in low and "conditioner" in low:
+        aliases.append(re.sub(r"\bconditioner\b", "rinse", low))
+    if "moist" in low and "cyte" in low and "conditioner" in low:
+        aliases.append(re.sub(r"\bconditioner\b", "therapy", low))
+    if "carbone glace" in normalize_text(low) or "carbone glac" in normalize_text(low):
+        aliases.append("rare paris carbone glace")
     if "oilfree" in low.replace(" ", "").replace("-", ""):
         aliases.append(re.sub(r"oil[\s\-]?free", "oil free", low, flags=re.I))
         aliases.append(re.sub(r"oilfree", "oil free", low, flags=re.I))
@@ -2883,7 +3335,7 @@ def _strength_search_aliases(query: str) -> list[str]:
     pcts = [key[2:] for key in keys if key.startswith("p:")]
     has_percent = bool(extract_specs(query)["percents"])
     aliases = []
-    if _is_retinoid_text(query):
+    if _retinoid_uses_scale(query):
         # Фід часто пише і «3», і «0,03%»; магазин індексує лише один запис.
         for number in nums:
             aliases.append(f"{base} {number}")
@@ -2893,8 +3345,14 @@ def _strength_search_aliases(query: str) -> list[str]:
             if dotted not in aliases:
                 aliases.append(dotted)
     elif has_percent:
-        for number in nums:
-            aliases.append(f"{base} {number}")
+        percents = extract_specs(query)["percents"]
+        primary = max(percents) if percents else None
+        if primary is not None:
+            label = str(int(primary)) if float(primary).is_integer() else str(primary)
+            aliases.append(f"{base} {label}")
+        else:
+            for number in nums:
+                aliases.append(f"{base} {number}")
     return aliases
 
 
@@ -5579,8 +6037,13 @@ def slug_text(url: str) -> str:
     path = urlparse(url).path
     slug = path.rstrip("/").split("/")[-1]
     slug = re.sub(r"\.[a-z0-9]+$", "", slug, flags=re.I)
+    # Kosmetolog/Laserhouse: 118048-1-nazva. Хвіст -1- після id картки — не сила SKU.
+    slug = re.sub(r"^\d{4,7}-\d{1,2}-", "", slug)
     slug = re.sub(r"\d{3,}", " ", slug)
-    return re.sub(r"[-_]+", " ", slug)
+    slug = re.sub(r"[-_]+", " ", slug)
+    # Kosmetolog пише обʼєм як 30-h: це фасовка, не сила і не номер моделі.
+    slug = re.sub(r"\b\d{1,4}\s*(?:ml|g|h|gr|mg)\b", " ", slug, flags=re.I)
+    return re.sub(r"\s+", " ", slug).strip()
 
 
 # Трансліт форми в Shopify-handle: «krem» у URL має покривати англійське Cream із фіда.
@@ -5611,6 +6074,14 @@ def slug_match_text(url: str) -> str:
     if not slug:
         return ""
     extras = [_SLUG_FORM_ALIASES[token] for token in slug.split() if token in _SLUG_FORM_ALIASES]
+    # Femi ріже Glacé до glac у slug.
+    if "glac" in slug.split() and "glace" not in slug.split():
+        extras.append("glace")
+    slug_tokens = slug.split()
+    if any(token.startswith("azelain") for token in slug_tokens):
+        extras.append("azelaic")
+    if any(token.startswith(("tseramid", "ceramid")) for token in slug_tokens):
+        extras.append("ceramide")
     if extras:
         return f"{slug} {' '.join(extras)}".strip()
     return slug
@@ -6086,6 +6557,17 @@ def _is_retinoid_text(text: str) -> bool:
     return bool(RETINOID_STRENGTH_RE.search(text or ""))
 
 
+def _retinoid_uses_scale(text: str) -> bool:
+    """Crystal Retinal 24 ↔ 0,24%. Retinol 2.5% — уже звичайний відсоток, не соті."""
+    if not _is_retinoid_text(text):
+        return False
+    blob = normalize_text(text or "")
+    if "retinal" in blob or "ретинал" in blob or "ретиналь" in blob:
+        return True
+    percents = extract_specs(text or "")["percents"]
+    return bool(percents) and min(percents) < 1
+
+
 def _expand_percents_for_match(text: str) -> str:
     """«5%» → «5», ретиноїд «0,24%» → «24», щоб сила в назві збігалась із відсотком."""
     raw = text or ""
@@ -6110,13 +6592,31 @@ def _expand_percents_for_match(text: str) -> str:
     return PERCENT_RE.sub(repl, raw)
 
 
+def _strip_non_strength_numbers(text: str) -> str:
+    """3 у 3Luronic / 3-гіалуронова / 3 types — назва лінійки, не концентрація."""
+    cleaned = text or ""
+    # Лише злите «3Luronic» або «3-гіалуронова». «25 Hyaluronic» лишається силою.
+    cleaned = re.sub(r"(?i)\b\d+luronic\b", " ", cleaned)
+    cleaned = re.sub(
+        r"(?i)\b\d+[-–](?:гіалурон\w*|гиалурон\w*|hyaluron\w*)",
+        " ",
+        cleaned,
+    )
+    cleaned = re.sub(r"(?i)\b\d+\s*(?:types?|вид(?:и|ів|а|ы)?)\b", " ", cleaned)
+    cleaned = re.sub(r"(?i)\b\d+\s*[-–]?\s*(?:retinol\s+system|ретинол\w*)", " ", cleaned)
+    cleaned = re.sub(r"(?i)\b\d+\s*[-–]?\s*(?:in|в)\s*[-–]?\s*\d+\b", " ", cleaned)
+    cleaned = re.sub(r"(?i)\b\d+\s*[-–]?\s*steps?\b", " ", cleaned)
+    return cleaned
+
+
 def strength_keys(text: str) -> set[str]:
     """Ключі сили SKU: номер лінійки та відсоток, з урахуванням ретиноїдного 24 ↔ 0,24%."""
-    raw = text or ""
+    raw = _strip_non_strength_numbers(text or "")
     cleaned = VOLUME_RE.sub(" ", raw)
     cleaned = SPF_RE.sub(" ", cleaned)
     keys: set[str] = set()
-    retinoid = _is_retinoid_text(raw)
+    retinoid = _retinoid_uses_scale(raw)
+    retinoid_name = _is_retinoid_text(raw)
     for value in extract_specs(raw)["percents"]:
         keys.add(f"p:{round(float(value), 3)}")
         if value >= 1:
@@ -6125,8 +6625,30 @@ def strength_keys(text: str) -> set[str]:
             nearest = round(value * 100.0)
             if 1 <= nearest <= 25 and abs(value * 100.0 - nearest) < 0.051:
                 keys.add(f"n:{int(nearest)}")
-    for token in normalize_text(cleaned).split():
+    # «2.5» інакше normalize_text ріже на 2 і 5, і Retinol 2.5% чіпляє чужі 2%/5%.
+    for raw_decimal in re.findall(r"\d+[.,]\d+", cleaned):
+        try:
+            value = float(raw_decimal.replace(",", "."))
+        except ValueError:
+            continue
+        if value <= 0 or value > 30:
+            continue
+        keys.add(f"n:{int(value) if float(value).is_integer() else value}")
+        if retinoid and 0 < value <= 0.25:
+            keys.add(f"p:{round(value, 3)}")
+            nearest = round(value * 100.0)
+            if 1 <= nearest <= 25 and abs(value * 100.0 - nearest) < 0.051:
+                keys.add(f"n:{int(nearest)}")
+    cleaned_ints = re.sub(r"\d+[.,]\d+", " ", cleaned)
+    for token in normalize_text(cleaned_ints).split():
         if not token.isdigit():
+            continue
+        # У slug ретинолу «03» — це 0,3%, а не сила 3.
+        if retinoid_name and len(token) == 2 and token.startswith("0"):
+            value = int(token) / 10.0
+            if 0 < value < 1:
+                keys.add(f"n:{value}")
+                keys.add(f"p:{round(value, 3)}")
             continue
         number = int(token)
         if 1 <= number <= 30:
@@ -6269,6 +6791,9 @@ def _token_set_score(
     if not q_tokens or (not t_tokens and not hints):
         return 0.0
     t_set = set(t_tokens)
+    # VBeauty пише Moist-Cyte Therapy замість Moist-Cyte Conditioner.
+    if {"moist", "cyte"} <= set(q_tokens) and "therapy" in t_set:
+        t_set.add("conditioner")
     if "enhancer" in q_tokens and ("enhancer" in t_set or "enhancer" in normalize_text(title)):
         if "beauty" in t_set:
             t_set.add("enhance")
@@ -6297,8 +6822,13 @@ def _token_set_score(
                 matched_t.add("beauty")
             elif token == "beauty" and "enhance" in t_tokens:
                 matched_t.add("enhance")
+            elif token == "conditioner" and "therapy" in t_tokens and {"moist", "cyte"} <= set(q_tokens):
+                matched_t.add("therapy")
         elif token in hinted:
             matched_q.add(token)
+            twin = next(iter(TOKEN_ALIASES.get(token, set()) & t_set), None)
+            if twin:
+                matched_t.add(twin)
         elif TOKEN_ALIASES.get(token, set()) & t_set:
             twin = next(iter(TOKEN_ALIASES[token] & t_set))
             matched_q.add(token)
@@ -6494,6 +7024,11 @@ def _identity_tokens(query: str) -> list:
             continue
         seen.add(token)
         unique.append(token)
+    if _is_cdb(query):
+        for code in sorted(_cdb_codes(identity_query(query) or query)):
+            if code not in seen:
+                seen.add(code)
+                unique.append(code)
     return unique
 
 
@@ -6546,6 +7081,14 @@ def _cyrillic_name_supported(query: str, title: str) -> bool:
 
 def _name_supported(query: str, title: str, url: str = "") -> bool:
     """Відсікає загальні картки «Крем для рук» і чужі активи на кшталт glycolic замість hyaluronic."""
+    if _is_cdb(query) and _cdb_same_product(query, title, url):
+        return True
+    if _ag_skin_same_product(query, title, url):
+        return True
+    if _rare_paris_glace_same(query, title, url):
+        return True
+    if _moist_cyte_same(query, title, url):
+        return True
     tokens = _identity_tokens(query)
     if not tokens:
         return True
@@ -6600,6 +7143,11 @@ def _strict_name_covered(query: str, title: str, url: str = "") -> bool:
             continue
         seen.add(token)
         needed.append(token)
+    if _is_cdb(query):
+        for code in sorted(_cdb_codes(identity_query(query) or query)):
+            if code not in seen:
+                seen.add(code)
+                needed.append(code)
     if not needed:
         return False
     t_text = title_match_text(title, url)
@@ -6663,6 +7211,10 @@ def candidate_score(query: str, product: dict, *, trust_brand_context: bool = Fa
     if _line_code_conflict(query, title, url) or _model_number_conflict(query, title, url):
         return 0.0
     if _short_sku_conflict(query, title, url):
+        return 0.0
+    if _cdb_conflict(query, title, url):
+        return 0.0
+    if _ag_skin_conflict(query, title, url):
         return 0.0
     if _kit_sku_conflict(query, title, url):
         return 0.0
@@ -6767,6 +7319,31 @@ def candidate_score(query: str, product: dict, *, trust_brand_context: bool = Fa
         and not spf_conflict
         and not percent_conflict
         and volume_match != "mismatch"
+    ):
+        score = max(score, 0.84)
+    if (
+        _cdb_same_product(query, title, url)
+        and volume_match != "mismatch"
+        and product.get("strength_match") != "mismatch"
+        and not percent_conflict
+    ):
+        score = max(score, 0.86)
+    if (
+        _ag_skin_same_product(query, title, url)
+        and volume_match != "mismatch"
+        and product.get("strength_match") != "mismatch"
+    ):
+        score = max(score, 0.86)
+    if (
+        _rare_paris_glace_same(query, title, url)
+        and volume_match != "mismatch"
+        and not missing_groups
+    ):
+        score = max(score, 0.84)
+    if (
+        _moist_cyte_same(query, title, url)
+        and volume_match != "mismatch"
+        and kinds_compatible(query, title)
     ):
         score = max(score, 0.84)
     # 2в1 / набір / пробник лишаються іншим SKU навіть після бонусу за обʼєм.

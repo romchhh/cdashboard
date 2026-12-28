@@ -248,7 +248,22 @@ CASES = [
     ("Keune 1922 Beard Balm", "KEUNE 1922 Beard Balm For Men", True),
     ("GIGI Lotus Hand Cream Відновлюючий крем для рук", "Крем для рук", False),
     ("Cos De Baha Hyaluronic Acid Serum", "Cos De Baha Glycolic Acid Serum", False),
+    ("Cos De Baha Retinol 2.5% Serum", "Cos De BAHA L2 Bakuchiol & Retinol Serum", False),
+    ("Cos De Baha L1 Bakuchiol & Retinol Serum", "Cos De BAHA L2 Bakuchiol & Retinol Serum", False),
+    ("Cos De Baha AZ15 Serum", "Cos De Baha Azelaic Acid 15% Serum", True),
+    ("Cos De Baha AZ15 Serum", "Cos De BAHA Azelaic Acid 10% Serum", False),
+    ("Cos De Baha HB Hydroquinone Brightening Serum", "Cos De Baha Hydroquinone 2% Serum", True),
+    ("Cos De Baha AHA BHA AB Peeling Serum", "Cos De Baha BHA AB Peeling Serum", True),
+    ("Cos De Baha Niacinamide 5% Toner Panthenol 1%", "Cos De Baha Niacinamide Toner 5% 200 ml", True),
     ("Janeke Small Superbrush чорний", "Janeke Small Superbrush Orange Neon", False),
+    ("Christina Forever Young 3Luronic Serum 3-гіалуронова сироватка для обличчя", "Christina Forever Young 3Luronic Serum", True),
+    ("Mediceuticals Final Finish Conditioner", "Mediceuticals Final Finish Rinse Кондиціонер для волосся", True),
+    ("Mediceuticals Moist-Cyte Conditioner", "Mediceuticals Moist-Cyte Therapy Кондиціонер для волосся", True),
+    ("Mediceuticals Moist-Cyte Conditioner", "Mediceuticals Final Finish Rinse Кондиціонер для волосся", False),
+    ("Rare Paris Carbone Glace Ecological Cellulose Facial Mask", "RARE Paris Carbone Glacé Purifying Face Mask", True),
+    ("Janeke Gold Folding Mirror Brush Міні-гребінець із дзеркалом золотий", "Janeke Folding Hair-Brush With Mirror Gold", True),
+    ("AG Skin 3 Types Of Vitamin C Face Serum", "AG Skin Smart C Face Serum", True),
+    ("AG Skin 3 Types Of Vitamin C Face Serum", "AG Skin Smart C Face Cream", False),
 ]
 
 
