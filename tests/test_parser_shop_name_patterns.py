@@ -294,3 +294,62 @@ def test_other_week_form_color_and_line_conflicts():
         "Joico Defy Damage Kbond20 Power Masque Маска для пошкодженого волосся",
         "Маска для волосся Joico Defy Damage Protective Masque",
     ) < 0.58
+
+
+def test_feed_article_and_omitted_collection_do_not_hide_same_sku():
+    cp.register_brand("Sensilis")
+    cp.register_brand("La Biosthetique")
+    filler = "Зволожуюча сироватка для обличчя – Sensilis Hyaluronic Filler Serum 114666"
+    assert "114666" not in cp.latin_product_name(filler)
+    assert cp.query_variants(filler)[0].startswith("sensilis hyaluronic filler serum")
+    assert "114666" in " | ".join(cp.query_variants(filler))
+    assert _score(
+        filler,
+        "Сироватка-філлер Sensilis HYALURONIC [FILLER SERUM] 30mL",
+    ) >= 0.64
+    spray = "La Biosthetique Style Glossing Spray Спрей з мікророзпиленням для блиску волосся 112447"
+    assert _score(
+        spray,
+        "La Biosthetique Glossing Spray Спрей с микрораспылением для блеска волос",
+    ) >= 0.64
+    assert _score(
+        spray,
+        "La Biosthetique Style Glossing Cream Крем для надання блиску волосся",
+    ) < 0.58
+    assert _score("Medik8 Crystal Retinal 24", "Medik8 Crystal Retinal 20") < 0.58
+    assert _score("Depot No. 101 Shampoo", "Depot No. 100 Shampoo") < 0.58
+
+
+def test_feed_article_does_not_replace_the_product_name():
+    styler = "Keune Free Styler Лак для волосся 360° Freestyle 109573-9542 75ml"
+    assert cp.latin_product_name(styler).lower().startswith("keune free styler")
+    assert cp.query_variants(styler)[0].startswith("keune free styler")
+    assert _score(styler, "Keune Free Styler Лак для волосся 360°Freestyle") >= 0.64
+    other_volume = cp.finalize_product(
+        {
+            "title": "Keune Free Styler Лак для волосся 360°Freestyle 300ml",
+            "price": 1000,
+            "url": "https://shop.example/p",
+            "options": [],
+            "spf": None,
+            "volume_match": "unknown",
+        },
+        styler,
+    )
+    assert other_volume["volume_match"] == "mismatch"
+
+    case = (
+        "Medicube AGE-R Booster Pro Head Case Силіконовий захисний чохол "
+        "для пристрою AGE-R Booster Pro 114622-3121 Pink Bear"
+    )
+    assert "head case" in cp.latin_product_name(case).lower()
+    assert "pink bear" not in cp.latin_product_name(case).lower()
+    assert _score(case, "Чохол Medicube AGE-R Booster Pro Head Case Pink") >= 0.58
+    assert _score(case, "Пристрій для догляду за обличчям Medicube AGE-R Booster Pro X2 (Pink)") < 0.58
+    assert _score("Medicube AGE-R Booster Pro", "Чохол Medicube AGE-R Booster Pro Head Case Pink") < 0.58
+
+    mousse = "Orising Фітоесенціальний мінералізуючий мус для волосся 003677"
+    assert cp.query_variants(mousse)[0] != "orising"
+    assert "мус" in cp.query_variants(mousse)[0] or "003677" in " | ".join(cp.query_variants(mousse))
+    assert _score(mousse, "Фітоесенціальний мінералізуючий мус для волосся Orising Mousse") >= 0.64
+    assert _score(mousse, "Фітоесенціальний лосьйон проти випадання волосся Orising H.G. System") < 0.58

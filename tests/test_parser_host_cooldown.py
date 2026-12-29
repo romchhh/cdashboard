@@ -579,14 +579,18 @@ def test_catalog_tail_still_reaches_every_shop(monkeypatch):
         assert "безпек" in (row.get("reason") or "")
 
     def asked(host: str, query: str) -> bool:
-        needle = query.lower().replace(" ", "+")
-        needle_pct = query.lower().replace(" ", "%20")
+        needles = [query.lower(), *(cp.query_variants(query) or [])]
         for method, site, url, data in calls:
             if site != host:
                 continue
             blob = f"{url} {data or ''}".lower()
-            if needle in blob or needle_pct in blob or query.lower() in blob:
-                return True
+            for needle in needles:
+                if (
+                    needle in blob
+                    or needle.replace(" ", "+") in blob
+                    or needle.replace(" ", "%20") in blob
+                ):
+                    return True
         return False
 
     for query, _row in by_site["Krasota.shop"]:

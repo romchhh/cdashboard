@@ -189,6 +189,8 @@ KIND_CONFLICTS = (
     ({"shampoo"}, {"conditioner", "mask", "spray", "cream"}),
     ({"conditioner"}, {"shampoo"}),
     ({"mousse"}, {"cream", "gel"}),
+    ({"mousse"}, {"lotion"}),
+    ({"lotion"}, {"mousse"}),
     ({"spray", "mist"}, {"shampoo", "cream", "stick"}),
     ({"toner"}, {"cream", "serum", "shampoo", "milk"}),
     ({"milk"}, {"toner", "cream", "gel", "serum"}),
@@ -1606,6 +1608,147 @@ SITES = [
         card_link=".goods-item_name a, a[href]",
         card_image="img",
     ),
+    SiteConfig(
+        name="Cosibella",
+        base_url="https://cosibella.com.ua",
+        kind="cards",
+        listing_only=True,
+        search_url_patterns=["https://cosibella.com.ua/uk/search?text={q}"],
+        card_selector="div.product",
+        card_title=".product__name",
+        card_price=".product__prices, .price",
+        card_link="a.product__icon, a[href*='/products/']",
+        card_image="img",
+    ),
+    SiteConfig(
+        name="Krasa Shop",
+        base_url="https://krasa-shop.com.ua",
+        kind="cards",
+        listing_only=True,
+        search_url_patterns=[
+            "https://krasa-shop.com.ua/search/?search={q}",
+            "https://krasa-shop.com.ua/index.php?route=product/search&search={q}",
+        ],
+        card_selector="div.product-thumb",
+        card_title=".caption a, h4 a",
+        card_price=".price-new, .price",
+        card_link=".caption a, h4 a",
+        card_image="img",
+    ),
+    SiteConfig(
+        name="Avocado",
+        base_url="https://avocado.ua",
+        kind="live_search",
+        api_url="https://avocado.ua/search/?q={q}&ajax=1",
+        search_url_patterns=["https://avocado.ua/search/?q={q}"],
+        result_link_selector="a.product-item__names, a[href*='/item/']",
+        result_href_contains="/item/",
+    ),
+    SiteConfig(
+        name="Skinbar",
+        base_url="https://skinbar.com.ua",
+        kind="cards",
+        listing_only=True,
+        search_url_patterns=["https://skinbar.com.ua/uk/?keywords={q}"],
+        card_selector="div.product",
+        card_title=".model_product, a.model_product",
+        card_price=".new_price, .price",
+        card_link="a.model_product, a[href*='/p-']",
+        card_image="img",
+    ),
+    SiteConfig(
+        name="Mona",
+        base_url="https://mona.ua",
+        kind="cards",
+        listing_only=True,
+        search_url_patterns=[
+            "https://mona.ua/ua-search/?search={q}",
+            "https://mona.ua/index.php?route=product/search&search={q}",
+        ],
+        card_selector="div.product-layout",
+        card_title=".rm-module-title a, .rm-module-title",
+        card_price=".rm-module-price",
+        card_link=".rm-module-title a, a[href]",
+        card_image="img",
+    ),
+    SiteConfig(
+        name="BeautyOnline",
+        base_url="https://beautyonline.com.ua",
+        kind="cards",
+        listing_only=True,
+        search_url_patterns=["https://beautyonline.com.ua/catalog/?q={q}"],
+        card_selector="li.pitem",
+        card_title=".pitem__title",
+        card_price=".pitem__price",
+        card_link=".pitem__title, a.pitem__media",
+        card_image="img",
+    ),
+    SiteConfig(
+        name="Lokon",
+        base_url="https://lokon.com.ua",
+        kind="cards",
+        listing_only=True,
+        search_url_patterns=["https://lokon.com.ua/search?search={q}"],
+        card_selector="div.c_item",
+        card_title="a.title, .title",
+        card_price="meta[itemprop='price']",
+        card_price_attr="content",
+        card_link="a.title, a[href]",
+        card_image="img",
+    ),
+    SiteConfig(
+        name="Liora",
+        base_url="https://liora.in.ua",
+        kind="cards",
+        listing_only=True,
+        search_url_patterns=[
+            "https://liora.in.ua/index.php?route=product/search&search={q}",
+        ],
+        card_selector="div.product-layout",
+        card_title="a.ds-module-title, .ds-module-caption a",
+        card_price=".ds-price-new, .ds-module-price",
+        card_link="a.ds-module-title, a[href]",
+        card_image="img",
+    ),
+    SiteConfig(
+        name="Lasal",
+        base_url="https://lasalcosmetics.com.ua",
+        kind="cards",
+        listing_only=True,
+        search_url_patterns=["https://lasalcosmetics.com.ua/catalog/search/?q={q}"],
+        card_selector="div.catalogCard",
+        card_title=".catalogCard-title",
+        card_price=".catalogCard-price",
+        card_link=".catalogCard-title a",
+        card_image="img.catalogCard-img, img",
+    ),
+    SiteConfig(
+        name="Procosmetos",
+        base_url="https://procosmetos.com.ua",
+        kind="cards",
+        listing_only=True,
+        search_url_patterns=["https://procosmetos.com.ua/catalog/search/?q={q}"],
+        card_selector="div.catalogCard",
+        card_title=".catalogCard-title",
+        card_price=".catalogCard-price",
+        card_link=".catalogCard-title a",
+        card_image="img.catalogCard-img, img",
+    ),
+    SiteConfig(
+        name="Prof Derma",
+        base_url="https://prof-derma.com.ua",
+        kind="cards",
+        listing_only=True,
+        search_url_patterns=[
+            "https://prof-derma.com.ua/katalog/search/?q={q}",
+            "https://prof-derma.com.ua/catalog/search/?q={q}",
+        ],
+        card_selector="div.catalogCard",
+        card_title=".catalogCard-title",
+        card_price=".catalogCard-price",
+        card_link=".catalogCard-title a",
+        card_image="img.catalogCard-img, img",
+    ),
 ]
 
 # Жорсткі маркери «немає» — по всій сторінці (без кнопок «повідомити»: вони бувають і на in-stock).
@@ -2350,7 +2493,14 @@ def latin_product_name(query: str) -> str:
     folded = folded.replace("α", "a").replace("Α", "A")
     matches = LATIN_NAME_RE.findall(folded)
     if matches:
-        name = max(matches, key=len).strip(" -–—")
+        # Артикул фіда не повинен робити хвостовий фрагмент довшим за саму назву
+        # («Freestyle 109573-9542 75ml» інакше перемагає «Keune Free Styler»).
+        cleaned = []
+        for match in matches:
+            piece = re.sub(r"\s+", " ", _without_feed_articles(match)).strip(" -–—")
+            if piece:
+                cleaned.append(piece)
+        name = max(cleaned, key=len).strip(" -–—") if cleaned else ""
     else:
         singles = re.findall(r"\b[A-Za-z][A-Za-z0-9&+]{2,}\b", folded)
         if len(singles) >= 2:
@@ -2362,6 +2512,10 @@ def latin_product_name(query: str) -> str:
     if name and vols and vols[0][0] > 0:
         amount = str(int(vols[0][0])) if float(vols[0][0]).is_integer() else str(vols[0][0])
         name = re.sub(rf"\s+{re.escape(amount)}$", "", name).strip()
+    # Артикул фіда (114666, 104942-2233) магазин у назві не пише — це не частина SKU.
+    # Короткі номери лінійки (Reedle Shot 300, Depot 101, Exosome 2000) лишаються.
+    if name:
+        name = re.sub(r"\s+", " ", _without_feed_articles(name)).strip(" -–—")
     return name
 
 
@@ -3030,6 +3184,8 @@ _LINE_CONTENT_SKIP = (
 )
 # Лінійки на кшталт Hydrating ≠ Curl лишаються в порівнянні, навіть якщо слово ще й опис.
 _LINE_CONTENT_KEEP = {"booster", "dual", "hydrating", "curl", "curls", "protective"}
+# Магазин часто опускає назву колекції, лишаючи ту саму позицію: Style Glossing Spray → Glossing Spray.
+_OPTIONAL_LINE_TOKENS = frozenset({"style"})
 
 
 def _line_content_tokens(text: str, drop: set) -> set:
@@ -3456,6 +3612,17 @@ def _harmonize_cream_serum_kinds(q_kinds: set, t_kinds: set) -> tuple[set, set]:
     return q_kinds, t_kinds
 
 
+_ACCESSORY_RE = re.compile(
+    r"\b(?:case|cover|pouch)\b|чохол|чехол|футляр",
+    flags=re.IGNORECASE,
+)
+
+
+def _accessory_conflict(query: str, title: str) -> bool:
+    """Чохол або кейс — окрема позиція, навіть якщо в назві є модель пристрою."""
+    return bool(_ACCESSORY_RE.search(query or "")) != bool(_ACCESSORY_RE.search(title or ""))
+
+
 def kinds_compatible(query: str, title: str) -> bool:
     q_kinds, t_kinds = product_kinds(query), product_kinds(title)
     q_oral = bool(q_kinds & _ORAL_KINDS) or _supplement_signal(query)
@@ -3612,6 +3779,10 @@ def query_variants(query: str) -> list:
     spaced = ""
     if specific and "-" in specific:
         spaced = re.sub(r"\s+", " ", specific.replace("-", " ")).strip()
+    brand_tokens = set(normalize_text(alias or brand or "").split())
+    specific_tokens = set(normalize_text(specific).split())
+    # Голий бренд першим зупиняє пошук на чужих картках тієї ж марки.
+    brand_only = bool(brand_tokens) and bool(specific_tokens) and specific_tokens <= brand_tokens
 
     ordered: list[str] = []
 
@@ -3626,7 +3797,10 @@ def query_variants(query: str) -> list:
         if low not in ordered:
             ordered.append(low)
 
-    for raw in (query, specific, spaced, *_name_search_aliases(query), *_strength_search_aliases(query), cyr_brand, article, line, stripped):
+    # Спочатку коротка латинська назва: довгий рядок фіда з укр. описом частина магазинів шукає гірше.
+    # Якщо латиниця — лише бренд, спочатку українська назва й артикул.
+    lead = (cyr_brand, query, article) if brand_only else (specific, query)
+    for raw in (*lead, specific, query, spaced, *_name_search_aliases(query), *_strength_search_aliases(query), cyr_brand, article, line, stripped):
         _push(raw)
         if len(ordered) >= 6:
             break
@@ -4076,19 +4250,32 @@ def find_live_search_results(site: SiteConfig, query: str, debug: bool = False) 
         for item in items:
             if not isinstance(item, dict):
                 continue
-            raw_name = item.get("name") or item.get("title") or item.get("product_name") or ""
-            name = BeautifulSoup(str(raw_name), "lxml").get_text(" ", strip=True)
+            title_bits = []
+            for key in ("title", "nameAlias", "name", "product_name"):
+                raw_name = item.get(key)
+                if not raw_name or isinstance(raw_name, (dict, list)):
+                    continue
+                text = BeautifulSoup(str(raw_name), "lxml").get_text(" ", strip=True)
+                if text and text not in title_bits:
+                    title_bits.append(text)
+            name = " ".join(title_bits)
             href = item.get("url") or item.get("href") or item.get("link") or item.get("permalink") or ""
-            if not href:
+            if not href or not name:
                 continue
+            raw_price = item.get("special") or item.get("price") or item.get("sale_price")
+            if isinstance(raw_price, dict):
+                raw_price = raw_price.get("current") or raw_price.get("price") or raw_price.get("value")
+            image = item.get("image") or item.get("img") or item.get("thumbnail")
+            if isinstance(image, dict):
+                image = image.get("thumb") or image.get("preview") or image.get("src") or image.get("url")
             row = {
                 "title": clean_title(name),
-                "price": parse_price(item.get("special") or item.get("price") or item.get("sale_price")),
+                "price": parse_price(raw_price),
                 "url": normalize_product_url(urljoin(site.base_url, href)),
-                "image": item.get("image") or item.get("img") or item.get("thumbnail"),
+                "image": image if isinstance(image, str) else None,
                 "preloaded": True,
             }
-            if item.get("available") is False:
+            if item.get("available") is False or item.get("isAvailable") is False:
                 row["in_stock"] = False
             products.append(row)
         if results_good_enough(site, query, products):
@@ -4454,6 +4641,9 @@ def _is_search_or_listing_url(url: str) -> bool:
     if not low:
         return True
     path = low.split("?", 1)[0]
+    # Lokon: картка товару лежить під /brand/search/<slug>, це не видача пошуку.
+    if "/brand/search/" in path and not path.rstrip("/").endswith("/brand/search"):
+        return False
     # Top Beauty (MODX): /poshuk-na-sajti/; інші UA/DE-шляхи пошуку.
     if re.search(r"/(poshuk|poisk|suche)(?:[-_/]|$)", path):
         return True
@@ -7553,6 +7743,33 @@ def _name_supported(query: str, title: str, url: str = "") -> bool:
     return _cyrillic_name_supported(query, title)
 
 
+def _covers_without_optional_line(query: str, title: str, url: str = "") -> bool:
+    """True, якщо магазин прибрав лише необовʼязкову колекцію, а решта назви на місці."""
+    drop = _brand_tokens(query)
+    q_tokens = [
+        token
+        for token in _latin_tokens(identity_query(query) or query, drop)
+        if token not in MATCH_STOPWORDS and token not in BRAND_NOISE and (len(token) >= 3 or token.isdigit())
+    ]
+    optional = [token for token in q_tokens if token in _OPTIONAL_LINE_TOKENS]
+    if not optional:
+        return False
+    t_set = set(_latin_tokens(title_match_text(title, url), drop))
+    if all(token in t_set for token in optional):
+        return False
+    needed = [
+        token for token in q_tokens
+        if token not in _OPTIONAL_LINE_TOKENS and not token.isdigit()
+    ]
+    if len(needed) < 2:
+        return False
+    q_set = set(needed)
+    return all(
+        token in t_set or _concat_covers(token, t_set, q_set)
+        for token in needed
+    )
+
+
 def _strict_name_covered(query: str, title: str, url: str = "") -> bool:
     """Кожне змістовне слово запиту, включно з короткими (dry, 5, liposomal), є в назві.
 
@@ -7616,6 +7833,8 @@ def candidate_score(query: str, product: dict, *, trust_brand_context: bool = Fa
     title = product.get("title") or ""
     url = product.get("url") or ""
     if not trust_brand_context and not brand_matches(query, title, url):
+        return 0.0
+    if _accessory_conflict(query, f"{title} {url}"):
         return 0.0
     identity = identity_query(query) + " " + query
     if not kinds_compatible(identity, title):
@@ -7745,6 +7964,15 @@ def candidate_score(query: str, product: dict, *, trust_brand_context: bool = Fa
         _strict_name_covered(query, title, url)
         and not extras
         and not (extra_distinct & _VARIANT_TOKENS)
+        and not missing_groups
+        and not spf_conflict
+        and not percent_conflict
+        and volume_match != "mismatch"
+    ):
+        score = max(score, 0.84)
+    if (
+        _covers_without_optional_line(query, title, url)
+        and not extras
         and not missing_groups
         and not spf_conflict
         and not percent_conflict
