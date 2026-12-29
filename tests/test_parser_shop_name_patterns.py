@@ -38,6 +38,20 @@ def setup_module():
         "Medik8",
         "Instytutum",
         "Needly",
+        "Colorescience",
+        "Rituals",
+        "SesDerma",
+        "Tangle Teezer",
+        "Biodance",
+        "Envie",
+        "Keune",
+        "MON MOU",
+        "Moroccanoil",
+        "BABOR",
+        "Dr. Ceuracle",
+        "Renew",
+        "Orising",
+        "Joico",
     ):
         cp.register_brand(brand)
 
@@ -132,3 +146,151 @@ def test_ag_skin_short_brand_and_smart_c_serum():
     assert _score(query, "AG Skin Smart C Face Cream") < 0.58
     variants = " | ".join(cp.query_variants(query))
     assert "ag skin smart c face serum" in variants
+
+
+def test_feed_typos_trademarks_and_sibling_lines():
+    cp.register_brand("Colorescience")
+    cp.register_brand("Rituals")
+    cp.register_brand("SesDerma")
+    cp.register_brand("Tangle Teezer")
+    cp.register_brand("Biodance")
+    assert "protm" not in cp.latin_product_name("Colorescience Barrier Pro™ 1-Step Cleanser").lower()
+    assert _score(
+        "Colorescience Barrier Pro™ 1-Step Cleanser Гель для вмивання з пробіотиками 107773-87 30ml",
+        "Colorescience Barrier Pro 1-Step Cleanser Гель для глибокого очищення шкіри з пробіотиками",
+    ) >= 0.64
+    assert _score(
+        "Colorescience Even Up Clinical Pigment Perfector Крем-коректор проти пігментних плям 100734",
+        "Крем для пігментних плям Colorescience Even Up Clinical Pigment Perfector SPF50 30mL",
+    ) >= 0.64
+    assert _score(
+        "Colorescience Colorescince All Calm Крем для усунення почервонінь 100732",
+        "Colorescience All Calm Clinical Redness Corrector Cream",
+    ) >= 0.58
+    assert "colorescience calming perfector" in cp.query_variants(
+        "Colorescience Calming Rerfector Заспокійливий крем-перфектор SPF 20 100757"
+    )
+    assert _score(
+        "Colorescience Natural Finish Pressed Foundation Пресована пудра SPF 20 Light Ivory-Світло-кремовий",
+        "Colorescience Natural Finish Pressed Foundation SPF 20 Пресована пудра для обличчя",
+    ) >= 0.64
+    assert _score(
+        "Colorescience Natural Finish Pressed Foundation Light Beige-Світло-бежевий",
+        "Colorescience Natural Finish Pressed Foundation Light Ivory",
+    ) < 0.58
+    assert _score(
+        "Rituals The Ritual of Hammam Foaming Shower Gel Пінка для душа",
+        "Гель-пінка для душа Rituals The Ritual of Ayurveda Foaming Shower Gel",
+    ) < 0.58
+    assert _score(
+        "Rituals Uukumwe Creamy Foaming Shower Gel Кремова гель-піна для душу",
+        "Rituals Uukumwe Creamy Foaming Shower Gel",
+    ) >= 0.58
+    assert _score(
+        "SesDerma Ferulac Antioxidant Facial Cream Антиоксидантний крем",
+        "Антиоксидантний крем для обличчя Sesderma Mediderma Antioxidant Facial Cream",
+    ) < 0.58
+    assert _score(
+        "Sesderma Hidraderm Hyal 5 Liposomal Serum Ультразволожуюча сироватка",
+        "Сироватка для обличчя Sesderma C-Vit 5 Liposome Serum 30 мл",
+    ) < 0.58
+    assert _score(
+        "Tangle Teezer The Ultimate Detangler Fine & Fragile Hypnotic Heather",
+        "Tangle Teezer The Wet Detangler Fine & Fragile Hypnotic Heather",
+    ) < 0.58
+    assert _score(
+        "Biodance Bio-Collagen Real Deep Mask Набір колагенових гідрогелевих масок",
+        "Колагенова гідрогелева маска Biodance Bio-Collagen Real Deep Mask",
+    ) < 0.58
+    assert _score(
+        "SesDerma Celulex Anti-Cellulite Gel Антицелюлітний гель",
+        "SESDERMA CELULEX Anti-Cellulite Gel Отзывов (0) 1200.00 грн",
+    ) >= 0.58
+    assert _score(
+        "Colorescience Sunforgettable Total Protection Body Shield Сонцезахисний крем для тіла SPF 50",
+        "Colorescience Сонцезахисний крем для обличчя SPF 50",
+        "https://skin-health.com.ua/sunforgettable-total-protection-face-shield-glow-ua/",
+    ) < 0.58
+    assert not cp.kinds_compatible(
+        "Biodance Caviar PDRN Eye Cream Крем для шкіри навколо очей",
+        "Гідрогелева маска Biodance Caviar PDRN Real Deep Mask",
+    )
+
+
+def test_other_week_form_color_and_line_conflicts():
+    assert _score(
+        "Envie Milk Luxury Mask Маска з молочними протеїнами 250ml",
+        "Двофазний термозахисний спрей ENVIE Luxury Milk",
+    ) < 0.58
+    assert _score(
+        "Envie Milk Luxury Mask Маска з молочними протеїнами 250ml",
+        "Envie MILK LUXURY Маска з молочними протеїнами",
+    ) >= 0.64
+    assert _score(
+        "Envie Milk Protein All in One Крем-термозахист 10 в 1",
+        "Мус-крем Envie Milk Protein",
+    ) < 0.58
+    assert _score(
+        "Envie Milk Protein All in One Крем-термозахист 10 в 1",
+        "Крем-молочко для волосся 10в1 термозахисне Envie Luxury Milk Protein All in One, 250 ml",
+    ) >= 0.64
+    assert _score(
+        "Keune Care Confident Curl Leave-In Coily 4А-4С Незмивний догляд для кучерявого волосся",
+        "Незмивний крем для кучерявого волосся KEUNE Care Confident Curl Leave-In Coily 3A-4C 300 ml",
+    ) < 0.58
+    assert _score(
+        "Keune Care Confident Curl Leave-In Coily 4А-4С Незмивний догляд для кучерявого волосся",
+        "Keune Curl Leave-In Coily 4А-4С / Незмивний засіб для кучерявого волосся жорстке волосся",
+    ) >= 0.58
+    assert _score(
+        "MON MOU Silk Large Scrunchie Sky Blue Об'ємна резинка для волосся блакитна",
+        "Об’ємна резинка з натурального шовку Mon Mou Silk Large Scrunchie Blue",
+    ) < 0.58
+    assert _score(
+        "MON MOU Silk Large Scrunchie Sky Blue Об'ємна резинка для волосся блакитна",
+        "Mon Mou Silk Large Scrunchie Sky Blue - Об'ємна резинка для волосся блакитна",
+    ) >= 0.64
+    assert _score(
+        "Moroccanoil Hydrating Conditioner Зволожуючий кондиціонер 250ml",
+        "Moroccanoil Curl Enhancing Conditioner Кондиціонер для кучерявого волосся, 250 ml",
+    ) < 0.58
+    assert _score(
+        "Moroccanoil Hydrating Conditioner Зволожуючий кондиціонер 250ml",
+        "Moroccanoil Hydrating Conditioner - Зволожуючий кондиціонер",
+    ) >= 0.64
+    assert _score(
+        "Babor Clean Formance Phyto Cream Заспокійливий крем",
+        "Babor Doctor Babor Cleanformance Phyto CBD Cream Заспокійливий релакс-крем",
+    ) >= 0.58
+    assert _score(
+        "Babor Clean Formance Phyto Cream Заспокійливий крем",
+        "Doctor Babor Clean Formance Renewal Overnight Mask",
+    ) < 0.58
+    assert _score(
+        "Dr.Ceuracle Cica Regen 70 Cream Крем з азіатською центелою",
+        "Сонцезахисний веганський крем з центелою азіатською Dr.Ceuracle Cica Regen Vegan Sun SPF50+ PA++++, 50 мл",
+    ) < 0.58
+    assert _score(
+        "Dr.Ceuracle Cica Regen 70 Cream Крем з азіатською центелою",
+        "Dr.Ceuracle Cica Regen 70 Cream - Заспокійливий крем з центелою азіатською",
+    ) >= 0.64
+    assert _score(
+        "Renew Propioguard Triple Active Day Cream Денний зволожуючий крем",
+        "Крем Renew Propioguard Sunscreen Triple Active Day Cream",
+    ) < 0.58
+    assert _score(
+        "Colorescience Even Up Clinical Pigment Perfector Крем-коректор",
+        "Крем для пігментних плям Colorescience Even Up Clinical Pigment Perfector SPF50 30mL",
+    ) >= 0.64
+    assert _score(
+        "Orising Lozione Tonica Deforforante al Lichene d'Islanda Фітоесенціальний лосьйон проти лупи",
+        "Фітоесенціальний лосьйон проти випадання волосся Orising H.G. System",
+    ) < 0.58
+    assert _score(
+        "Orising Есенціальна арганова олія для сухого волосся",
+        "Органическое аргановое масло для волос Argan Oil Orising, 30 мл",
+    ) >= 0.58
+    assert _score(
+        "Joico Defy Damage Kbond20 Power Masque Маска для пошкодженого волосся",
+        "Маска для волосся Joico Defy Damage Protective Masque",
+    ) < 0.58

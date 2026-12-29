@@ -183,7 +183,9 @@ KIND_CONFLICTS = (
     ({"cream"}, {"serum"}),
     ({"fluid"}, {"serum"}),
     ({"milk"}, {"cream", "gel", "serum"}),
-    ({"mask"}, {"cream", "serum", "cleanser", "shampoo", "fluid", "gel"}),
+    ({"mask"}, {"cream", "serum", "cleanser", "shampoo", "fluid", "gel", "spray", "mist", "mousse"}),
+    ({"spray", "mist"}, {"mask", "mousse"}),
+    ({"mousse"}, {"mask", "spray", "mist"}),
     ({"shampoo"}, {"conditioner", "mask", "spray", "cream"}),
     ({"conditioner"}, {"shampoo"}),
     ({"mousse"}, {"cream", "gel"}),
@@ -348,6 +350,7 @@ CYRILLIC_HINTS = {
     "набір": "set", "набор": "set", "миттєв": "flash", "мгновен": "flash",
     "контур": "contour", "захис": "protective",
     "зморш": "wrinkle", "морщин": "wrinkle",
+    "перфектор": "perfector", "перфект": "perfector",
     "альфа": "alpha", "контроль": "control", "гіалурон": "hyaluronic", "матуюч": "matt",
     "матувал": "matt", "розсипчаст": "powder",
     "кристал": "crystal", "ретиналь": "retinal", "ретинал": "retinal",
@@ -370,6 +373,10 @@ CYRILLIC_HINTS = {
     "центел": "centella",
     "пілінг": "peeling", "пилинг": "peeling",
     "кондиціонер": "conditioner", "кондиционер": "conditioner",
+    "арган": "argan",
+    "себорегул": "sebo", "себорегуляц": "sebo",
+    "лупи": "dandruff", "перхот": "dandruff",
+    "випадан": "caduta", "выпаден": "caduta",
 }
 # Слова лінійки в одному бренді: якщо є в запиті, інша в назві — інший SKU (не штраф за «зайві» SPF/опис).
 LINE_DISCRIMINATORS: dict[str, tuple[str, ...]] = {
@@ -2261,12 +2268,82 @@ def _iter_search_pages(site: SiteConfig, query: str, debug: bool = False):
 
 def fold_diacritics(text: str) -> str:
     """Académie / crème → Academie / creme — для URL-пошуку й порівняння назв."""
-    decomposed = unicodedata.normalize("NFKD", text or "")
+    # NFKD розкладає ™ у «TM» і клеїть його до слова: Pro™ стає ProTM і ламає пошук.
+    cleaned = (text or "").replace("™", " ").replace("®", " ").replace("©", " ").replace("℠", " ")
+    decomposed = unicodedata.normalize("NFKD", cleaned)
     return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+
+
+def _brand_alias_compacts(brand: str) -> set:
+    names = set()
+    for alias in BRAND_ALIASES.get(brand, [brand] if brand else []):
+        compact = normalize_text(alias).replace(" ", "")
+        if len(compact) >= 6:
+            names.add(compact)
+    if brand:
+        compact = normalize_text(brand).replace(" ", "")
+        if len(compact) >= 6:
+            names.add(compact)
+    return names
+
+
+def _is_brand_typo_token(token: str, brand: str) -> bool:
+    """Colorescince при вже правильному Colorescience — описка бренду, не назва товару."""
+    token = normalize_text(token).replace(" ", "")
+    if len(token) < 6 or not brand:
+        return False
+    for alias in _brand_alias_compacts(brand):
+        if token == alias or token.startswith(alias) or alias.startswith(token) or alias in token or token in alias:
+            return False
+        if abs(len(token) - len(alias)) <= 2 and difflib.SequenceMatcher(None, token, alias).ratio() >= 0.86:
+            return True
+    return False
+
+
+def _drop_brand_typos(text: str, brand: str = "") -> str:
+    """Прибирає описку бренду лише тоді, коли правильна назва бренду вже є в рядку."""
+    if not text:
+        return ""
+    hay = normalize_text(text)
+    brands = [brand] if brand else []
+    if not brands:
+        compact = hay.replace(" ", "")
+        for canon, aliases in BRAND_ALIASES.items():
+            if any(
+                normalize_text(alias) and (
+                    normalize_text(alias) in hay or normalize_text(alias).replace(" ", "") in compact
+                )
+                for alias in aliases
+            ):
+                brands.append(canon)
+        # Бренд ще не в таблиці аліасів: перше довге латинське слово і є назвою бренду.
+        if not brands:
+            latin = [token for token in hay.split() if token.isascii() and token.isalpha() and len(token) >= 6]
+            if latin:
+                brands.append(latin[0])
+    kept = []
+    for word in text.split():
+        token = normalize_text(word).replace(" ", "")
+        drop = False
+        if token:
+            for canon in brands:
+                aliases = [normalize_text(alias) for alias in BRAND_ALIASES.get(canon, [canon])]
+                brand_present = any(alias and alias.replace(" ", "") in hay.replace(" ", "") for alias in aliases)
+                if not brand_present and canon == token:
+                    brand_present = True
+                if not brand_present and canon not in BRAND_ALIASES:
+                    brand_present = canon in hay
+                if brand_present and _is_brand_typo_token(token, canon):
+                    drop = True
+                    break
+        if not drop:
+            kept.append(word)
+    return " ".join(kept)
 
 
 def latin_product_name(query: str) -> str:
     # Спочатку знімаємо діакритики, інакше «Académie …» дає хибний матч з «mie …».
+    query = _drop_brand_typos(query or "")
     folded = fold_diacritics(query or "")
     # «Dr.Ceuracle» / «5α» інакше випадають з латинського імені і бренд стає «Control».
     folded = re.sub(r"(?<=[A-Za-z])\.(?=[A-Za-z])", " ", folded)
@@ -2882,7 +2959,11 @@ def _color_conflict(query: str, title: str) -> bool:
                 found.add(token[:4])
         return found
     q_colors, t_colors = colors(query), colors(title)
-    return bool(q_colors and t_colors and q_colors.isdisjoint(t_colors))
+    if q_colors and t_colors and q_colors.isdisjoint(t_colors):
+        return True
+    # Sky Blue / Dark Blue / Gray Blue — не той самий відтінок, що просто Blue.
+    q_phrases, t_phrases = _color_phrases(query), _color_phrases(title)
+    return bool(q_phrases and t_phrases and q_phrases != t_phrases)
 
 
 _VARIANT_TOKENS = {
@@ -2897,7 +2978,7 @@ def _extra_distinct_tokens(query: str, title: str) -> set:
     t_tokens = _latin_tokens(title, drop)
     extra = set()
     for token in t_tokens:
-        if token in q_tokens or token.isdigit() or len(token) < 5:
+        if token.isdigit() or len(token) < 5 or _token_present(token, q_tokens):
             continue
         if token in DESCRIPTOR_TOKENS or token in GENERIC_FORM_TOKENS or token in MARKETING_INSERTS:
             continue
@@ -2931,6 +3012,234 @@ def _line_token_conflict(query: str, title: str, url: str = "") -> bool:
         for other in LINE_DISCRIMINATORS[tok]:
             if other in t_tokens and other not in q_tokens:
                 return True
+    return False
+
+
+_LINE_CONTENT_SKIP = (
+    DESCRIPTOR_TOKENS
+    | GENERIC_FORM_TOKENS
+    | MARKETING_INSERTS
+    | MATCH_STOPWORDS
+    | BRAND_NOISE
+    | QUERY_STOPWORDS
+    | {
+        "spf", "set", "kit", "duo", "mini", "refill", "homme", "ritual", "rituals",
+        "the", "and", "with", "for", "from", "acid", "acids", "oil", "free",
+        "invisible", "healthy", "solutions", "alpha", "melting", "peeling",
+    }
+)
+# Лінійки на кшталт Hydrating ≠ Curl лишаються в порівнянні, навіть якщо слово ще й опис.
+_LINE_CONTENT_KEEP = {"booster", "dual", "hydrating", "curl", "curls", "protective"}
+
+
+def _line_content_tokens(text: str, drop: set) -> set:
+    found = set()
+    for token in _latin_tokens(text, drop):
+        if token.isdigit() or len(token) < 3:
+            continue
+        if token in _LINE_CONTENT_SKIP and token not in _LINE_CONTENT_KEEP:
+            continue
+        found.add(token)
+    for hint in _cyrillic_hint_tokens(text):
+        if isinstance(hint, tuple):
+            found.update(item for item in hint if item not in _LINE_CONTENT_SKIP and len(item) >= 3)
+        elif hint not in _LINE_CONTENT_SKIP and len(hint) >= 3:
+            found.add(hint)
+    return found
+
+
+def _concat_covers(token: str, title_tokens: set, query_tokens: set) -> bool:
+    """Clean у запиті покривається злитим Cleanformance, якщо друга частина теж є в запиті."""
+    if len(token) < 3:
+        return False
+    for cand in title_tokens:
+        if len(cand) < 6:
+            continue
+        if cand.startswith(token) and cand[len(token):] in query_tokens:
+            return True
+        if cand.endswith(token) and cand[:-len(token)] in query_tokens:
+            return True
+    return False
+
+
+def _token_present(token: str, pool: set) -> bool:
+    if token in pool or _fuzzy_twin(token, pool):
+        return True
+    if token.endswith("s") and token[:-1] in pool:
+        return True
+    if f"{token}s" in pool:
+        return True
+    if TOKEN_ALIASES.get(token, set()) & pool:
+        return True
+    if any(token in TOKEN_ALIASES.get(other, set()) for other in pool):
+        return True
+    compact = {item.replace("-", "") for item in pool}
+    if token.replace("-", "") in compact:
+        return True
+    if token == "oilfree" and ({"oil", "free", "oilfree"} & pool or "free" in pool):
+        return True
+    # oilfree ↔ oil + free; Cleanformance ↔ Clean + Formance
+    parts = list(pool)
+    for i, left in enumerate(parts):
+        for right in parts[i + 1:]:
+            if left + right == token or right + left == token:
+                return True
+    compact_token = token.replace("-", "")
+    for item in compact:
+        if len(item) < 6 or item == compact_token:
+            continue
+        if item.startswith(compact_token) and item[len(compact_token):] in compact:
+            return True
+        if item.endswith(compact_token) and item[:-len(compact_token)] in compact:
+            return True
+    return False
+
+
+def _expand_concat_tokens(tokens: set, other: Optional[set] = None) -> set:
+    """Cleanformance і Clean Formance — та сама лінійка, різний пробіл."""
+    expanded = set(tokens)
+    pool = {token.replace("-", "") for token in set(tokens) | set(other or ())}
+    items = [token.replace("-", "") for token in tokens if len(token) >= 6]
+    shorts = [token for token in pool if 3 <= len(token) <= 12]
+    for item in items:
+        for left in shorts:
+            if item.startswith(left) and len(item) - len(left) >= 3:
+                right = item[len(left):]
+                if right in pool:
+                    expanded.add(left)
+                    expanded.add(right)
+    return expanded
+
+
+def _sibling_line_conflict(query: str, title: str, url: str = "") -> bool:
+    """Hammam ≠ Ayurveda, Ultimate ≠ Wet, Ferulac ≠ Mediderma — навіть у спільній формі.
+
+    Конфлікт лише коли в запиті бракує свого слова лінійки і картка ставить інше.
+    Зайве маркетингове слово при повному збігу назви не відкидає той самий SKU.
+    """
+    if (
+        _moist_cyte_same(query, title, url)
+        or _ag_skin_same_product(query, title, url)
+        or _cdb_same_product(query, title, url)
+        or _rare_paris_glace_same(query, title, url)
+    ):
+        return False
+    drop = _brand_tokens(query)
+    query_tokens = _line_content_tokens(identity_query(query) or query, drop)
+    # Для «іншої лінійки» дивимось видиму назву. Трансліт зі slug (dlya, gub, stik)
+    # не є іншим SKU, але slug лишається для покриття назви запиту.
+    title_tokens = _line_content_tokens(title or "", drop)
+    covered = _line_content_tokens(title_match_text(title, url), drop)
+    latin_title = {
+        token for token in _latin_tokens(title or "", drop)
+        if not token.isdigit() and len(token) >= 3 and token not in _LINE_CONTENT_SKIP
+    }
+    if not latin_title:
+        return False
+    if not query_tokens or not covered:
+        return False
+    query_tokens = _expand_concat_tokens(query_tokens, covered)
+    covered = _expand_concat_tokens(covered, query_tokens)
+    title_tokens = _expand_concat_tokens(title_tokens, query_tokens)
+    query_only = {token for token in query_tokens if not _token_present(token, covered)}
+    title_only = {
+        token for token in title_tokens
+        if (
+            not _token_present(token, query_tokens)
+            and token not in _SHADE_TOKENS
+            and token not in {"refill", "refil", "refillable"}
+        )
+    }
+    return bool(query_only and title_only)
+
+
+_SHADE_TOKENS = {
+    "ivory", "beige", "sand", "bisque", "porcelain", "alabaster", "ochre", "caramel",
+    "honey", "almond", "tan", "espresso", "mocha", "nude", "sable", "linen", "buff",
+    "porcelain", "sunlight", "berry", "cherry", "coral", "peach", "rose", "bronze",
+}
+
+
+def _shade_tokens(text: str) -> set:
+    blob = f" {normalize_text(text)} "
+    return {token for token in _SHADE_TOKENS if f" {token} " in blob}
+
+
+_COLOR_MODIFIERS = ("sky", "dark", "light", "gray", "grey", "deep", "pale")
+_CYR_LOOKALIKE = str.maketrans({
+    "а": "a", "в": "b", "с": "c", "е": "e", "і": "i", "ї": "i",
+    "А": "a", "В": "b", "С": "c", "Е": "e",
+})
+
+
+def _color_phrases(text: str) -> set:
+    blob = f" {normalize_text(text)} "
+    found = set()
+    colors = [token for token in _COLOR_TOKENS if token.isascii()]
+    for color in colors:
+        if f" {color} " not in blob:
+            continue
+        mods = tuple(mod for mod in _COLOR_MODIFIERS if f" {mod} {color} " in blob or f" {color} {mod} " in blob)
+        if mods:
+            found.add(f"{mods[0]} {color}")
+        else:
+            found.add(color)
+    return found
+
+
+def _curl_codes(text: str) -> set:
+    blob = normalize_text(text or "").translate(_CYR_LOOKALIKE)
+    found = set()
+    # normalize_text уже замінює дефіс на пробіл: «4A-4C» → «4a 4c».
+    for match in re.finditer(r"\b([1-4])\s*([abc])\s+([1-4])\s*([abc])\b", blob):
+        found.add("".join(match.groups()))
+    return found
+
+
+def _curl_conflict(query: str, title: str, url: str = "") -> bool:
+    """Leave-In Coily 4A-4C і 3A-4C — різні типи кучеря."""
+    query_codes = _curl_codes(query)
+    title_codes = _curl_codes(f"{title} {slug_text(url)}")
+    return bool(query_codes and title_codes and query_codes.isdisjoint(title_codes))
+
+
+def _all_in_one_mark(text: str) -> bool:
+    blob = f" {normalize_text(text)} "
+    return bool(re.search(r"all in one|10\s*(?:в|in)\s*1|10in1|10в1", blob))
+
+
+def _all_in_one_conflict(query: str, title: str, url: str = "") -> bool:
+    """All in One / 10 в 1 — окрема позиція, не будь-який засіб тієї ж лінійки."""
+    if not _all_in_one_mark(query):
+        return False
+    return not _all_in_one_mark(f"{title} {slug_text(url)}")
+
+
+def _shade_conflict(query: str, title: str, url: str = "") -> bool:
+    """Light Ivory і Light Beige — різні відтінки, навіть якщо назва пудри збіглась."""
+    query_shades = _shade_tokens(query)
+    title_shades = _shade_tokens(f"{title} {slug_text(url)}")
+    return bool(query_shades and title_shades and query_shades.isdisjoint(title_shades))
+
+
+def _zone_flags(text: str) -> set:
+    blob = f" {normalize_text(text)} "
+    flags = set()
+    if re.search(r"\b(face|facial)\b| облич| лиц", blob):
+        flags.add("face")
+    if re.search(r"\bbody\b| тіла| тела| тіло| тело", blob):
+        flags.add("body")
+    return flags
+
+
+def _zone_conflict(query: str, title: str, url: str = "") -> bool:
+    """Крем для тіла і крем для обличчя — різні зони, навіть у спільній SPF-лінійці."""
+    query_zones = _zone_flags(query)
+    title_zones = _zone_flags(f"{title} {slug_text(url)}")
+    if "body" in query_zones and "face" not in query_zones and "face" in title_zones and "body" not in title_zones:
+        return True
+    if "face" in query_zones and "body" not in query_zones and "body" in title_zones and "face" not in title_zones:
+        return True
     return False
 
 
@@ -3060,7 +3369,20 @@ def extra_modifiers(query: str, *texts: str) -> set:
     # «Solar Dew» у запиті — лінійка SPF; укр. «сонцезахисн» у картці не інший SKU.
     if "sun" in extras:
         q_blob = normalize_text(query)
-        if "spf" in q_blob or "сонц" in q_blob or re.search(r"\b(sun|solar|repaskin)\b", q_blob):
+        # Магазин часто дописує SPF до тієї самої позиції. Якщо у фіді SPF немає,
+        # це не інший товар: Even Up без SPF у назві лишається Even Up.
+        title_sun_product = bool(re.search(
+            r"sunscreen|sun screen|сонцезахис|солнцезащит|\bsun\b",
+            t_blob,
+        ))
+        if (
+            not title_sun_product
+            and not extract_specs(query)["spf"]
+            and "сонц" not in q_blob
+            and not re.search(r"\b(spf|sun|solar|sunscreen)\b", q_blob)
+        ):
+            extras.discard("sun")
+        elif "spf" in q_blob or "сонц" in q_blob or re.search(r"\b(sun|solar|repaskin)\b", q_blob):
             extras.discard("sun")
     return extras
 
@@ -3083,11 +3405,23 @@ def missing_modifiers(query: str, *texts: str) -> set:
     # Міні-гребінець у фіді — компактна щітка, магазин не зобовʼязаний писати «міні».
     if "sample" in missing and _brush_like(query):
         missing.discard("sample")
+    # «Набір для пілінгу» в укр. описі — тип засобу, не мультипак, якщо в англ. назві немає set/kit.
+    if "set" in missing and "peel" in product_kinds(query):
+        latin = f" {normalize_text(latin_product_name(query))} "
+        if not re.search(r"\b(set|kit)\b", latin) and re.search(r"набір для пілінг|набор для пилинг", q_blob):
+            missing.discard("set")
     return missing
 
 
+_KIND_FALSE_FRIENDS = re.compile(
+    r"\bcreamy\b|\bcreamier\b|кремов\w*|кремоподоб\w*|кремоподіб\w*",
+    flags=re.IGNORECASE,
+)
+
+
 def product_kinds(text: str) -> set:
-    blob = f" {normalize_text(text)} "
+    # «Світло-кремовий» і «Creamy» — колір або текстура, не форма «крем».
+    blob = f" {_KIND_FALSE_FRIENDS.sub(' ', normalize_text(text))} "
     found = set()
     for kind, tokens in KIND_TOKENS.items():
         if any(normalize_text(token) in blob for token in tokens):
@@ -3138,6 +3472,9 @@ def kinds_compatible(query: str, title: str) -> bool:
     q_kinds, t_kinds = _harmonize_cream_serum_kinds(q_kinds, t_kinds)
     for left, right in KIND_CONFLICTS:
         if q_kinds & left and t_kinds & right and not (t_kinds & left):
+            return False
+        # Конфлікт симетричний: крем для очей ≠ гідрогелева маска тієї ж лінійки.
+        if t_kinds & left and q_kinds & right and not (q_kinds & left) and not (q_kinds & t_kinds):
             return False
     return True
 
@@ -3309,6 +3646,13 @@ def _name_search_aliases(query: str) -> list[str]:
         aliases.append(re.sub(r"\bconditioner\b", "therapy", low))
     if "carbone glace" in normalize_text(low) or "carbone glac" in normalize_text(low):
         aliases.append("rare paris carbone glace")
+    repaired = _cyrillic_repaired_latin(query)
+    if repaired:
+        aliases.append(repaired)
+    if re.search(r"\b(set|kit)\b|набір|набор", normalize_text(query)):
+        latin_name = latin_product_name(query)
+        if latin_name:
+            aliases.append(f"{latin_name} set")
     if "oilfree" in low.replace(" ", "").replace("-", ""):
         aliases.append(re.sub(r"oil[\s\-]?free", "oil free", low, flags=re.I))
         aliases.append(re.sub(r"oilfree", "oil free", low, flags=re.I))
@@ -3321,6 +3665,33 @@ def _name_search_aliases(query: str) -> list[str]:
     if "intence" in low:
         aliases.append(low.replace("intence", "intense"))
     return aliases
+
+
+def _cyrillic_repaired_latin(query: str) -> str:
+    """Фід пише Rerfector, а українська назва вже містить «перфектор» → Perfector."""
+    latin = latin_product_name(query) or ""
+    if not latin:
+        return ""
+    hints = set()
+    for hint in _cyrillic_hint_tokens(query):
+        if isinstance(hint, tuple):
+            hints.update(hint)
+        else:
+            hints.add(hint)
+    if not hints:
+        return ""
+    words = latin.split()
+    changed = False
+    repaired = []
+    for word in words:
+        token = normalize_text(word)
+        twin = _fuzzy_twin(token, hints - {token}) if token else None
+        if twin and twin != token and len(twin) >= 5:
+            repaired.append(twin)
+            changed = True
+        else:
+            repaired.append(word)
+    return " ".join(repaired) if changed else ""
 
 
 def _strength_search_aliases(query: str) -> list[str]:
@@ -6667,7 +7038,10 @@ def strengths_compatible(query: str, title: str, url: str = "") -> bool:
 
 
 def _scrub_match_text(text: str) -> str:
-    text = re.sub(r"\b\d+\s*[xх×]\s*\d+(?:[.,]\d+)?", " ", text or "", flags=re.IGNORECASE)
+    text = text or ""
+    text = re.sub(r"(?:отзыв\w*|відгук\w*|reviews?)\s*(?:\(\s*\d+\s*\))?.*$", " ", text, flags=re.IGNORECASE)
+    text = PRICE_IN_TEXT_RE.sub(" ", text)
+    text = re.sub(r"\b\d+\s*[xх×]\s*\d+(?:[.,]\d+)?", " ", text, flags=re.IGNORECASE)
     text = re.sub(r"\b\d+(?:[.,]\d+)?\s*(?:мл|ml)?\s*\+\s*\d+(?:[.,]\d+)?", " ", text, flags=re.IGNORECASE)
     text = VOLUME_RE.sub(" ", text)
     text = re.sub(r"\bspf\s*[:\-]?\s*\d+\+?", " spf ", text, flags=re.IGNORECASE)
@@ -6843,13 +7217,30 @@ def _token_set_score(
                 if t_tokens[i] + t_tokens[i + 1] == token:
                     matched_t.update({t_tokens[i], t_tokens[i + 1]})
         else:
-            twin = _fuzzy_twin(token, t_set - matched_t)
-            if twin:
+            # Clean + Formance у запиті і Cleanformance в картці — та сама назва.
+            q_set = set(q_tokens)
+            joined = None
+            if len(token) >= 3:
+                joined = next(
+                    (
+                        cand for cand in t_set
+                        if len(cand) >= 6 and (
+                            (cand.startswith(token) and cand[len(token):] in q_set)
+                            or (cand.endswith(token) and cand[:-len(token)] in q_set)
+                        )
+                    ),
+                    None,
+                )
+            if joined:
                 matched_q.add(token)
-                matched_t.add(twin)
+                matched_t.add(joined)
             else:
-                # Кирилиця: спільний префікс (≥5) — «пілінг»/«пілінгом», «водорост»/«водоростями»
-                if not token.isascii() and len(token) >= 5:
+                twin = _fuzzy_twin(token, t_set - matched_t)
+                if twin:
+                    matched_q.add(token)
+                    matched_t.add(twin)
+                elif not token.isascii() and len(token) >= 5:
+                    # Кирилиця: спільний префікс (≥5) — «пілінг»/«пілінгом», «водорост»/«водоростями»
                     for cand in t_set - matched_t:
                         if cand.isascii() or len(cand) < 5:
                             continue
@@ -6954,7 +7345,8 @@ def product_match_score(query: str, title: str, url: str = "") -> float:
 
     distinct_latin = [
         token for token in q_latin
-        if len(token) >= 5 and token not in DESCRIPTOR_TOKENS and token not in GENERIC_FORM_TOKENS
+        if len(token) >= 5 and not token.isdigit()
+        and token not in DESCRIPTOR_TOKENS and token not in GENERIC_FORM_TOKENS
     ]
     title_line_tokens = list(t_latin) + [
         token for token in slug_hints
@@ -6964,6 +7356,24 @@ def product_match_score(query: str, title: str, url: str = "") -> float:
         len(token) >= 5 and token not in DESCRIPTOR_TOKENS and token not in GENERIC_FORM_TOKENS
         for token in title_line_tokens
     )
+    title_hinted = _cyrillic_hint_tokens(title)
+    latin_identity_missing = bool(distinct_latin) and not any(
+        token in set(t_latin) or token in title_hinted or _token_supported(token, set(t_latin), set())
+        for token in distinct_latin
+    )
+    # Укр. опис «лосьйон проти …» не переважує іншу латинську лінійку в картці.
+    if latin_identity_missing and t_latin:
+        cyr_score = 0.0
+    if not distinct_latin:
+        generic_hints = {
+            "face", "body", "hair", "scalp", "eye", "hand", "lip", "cream", "gel", "serum",
+            "lotion", "fluid", "foam", "mask", "shampoo", "toner", "oil", "milk", "balm",
+            "spray", "conditioner", "cleanser", "moisturizing", "day", "night", "set",
+        }
+        query_hints = _cyrillic_hint_tokens(query) - generic_hints
+        title_hints = (title_hinted | set(t_latin)) - generic_hints
+        if query_hints and query_hints <= title_hints:
+            cyr_score = max(cyr_score, 0.74)
     if latin_score and cyr_score:
         # Обидві мови згодні — підсилюємо; інакше беремо сильнішу сторону.
         score = max(latin_score, cyr_score, 0.55 * latin_score + 0.45 * cyr_score)
@@ -7002,6 +7412,16 @@ def product_match_score(query: str, title: str, url: str = "") -> float:
         q_numbers = {tok for tok in q_latin if tok.isdigit()}
         if q_numbers and not t_numbers:
             score = max(score, min(0.84, score + 0.16))
+
+    # Магазин пише лише українську назву: «5-альфа контроль» підтверджує Control.
+    hinted = _cyrillic_hint_tokens(title_match_text(title, url) if url else title)
+    id_tokens = _identity_tokens(query)
+    query_kinds = product_kinds(query)
+    title_kinds = product_kinds(title)
+    if id_tokens and hinted and query_kinds and title_kinds and (query_kinds & title_kinds):
+        hint_hits = sum(1 for token in id_tokens if token in hinted or _token_supported(token, hinted, set()))
+        if hint_hits and hint_hits / len(id_tokens) >= 0.5:
+            score = max(score, 0.74)
 
     return max(0.0, min(1.0, score))
 
@@ -7060,8 +7480,9 @@ def _identity_covered(query: str, title: str, url: str = "") -> bool:
             t_set.add("enhance")
         if "enhance" in t_set:
             t_set.add("beauty")
+    q_set = set(_latin_tokens(identity_query(query) or query, drop))
     return all(
-        _token_supported(token, t_set, t_pairs) or token in hinted
+        _token_supported(token, t_set, t_pairs) or token in hinted or _concat_covers(token, t_set, q_set)
         for token in tokens
     )
 
@@ -7106,7 +7527,11 @@ def _name_supported(query: str, title: str, url: str = "") -> bool:
             t_set.add("enhance")
         if "enhance" in t_set:
             t_set.add("beauty")
-    hits = sum(1 for token in tokens if _token_supported(token, t_set, t_pairs))
+    hinted = _cyrillic_hint_tokens(t_text)
+    hits = sum(
+        1 for token in tokens
+        if _token_supported(token, t_set, t_pairs) or token in hinted
+    )
     if hits:
         return True
     q_distinct = [
@@ -7152,7 +7577,8 @@ def _strict_name_covered(query: str, title: str, url: str = "") -> bool:
         return False
     t_text = title_match_text(title, url)
     t_set = set(_latin_tokens(t_text, drop))
-    return all(token in t_set for token in needed)
+    q_set = set(needed)
+    return all(token in t_set or _concat_covers(token, t_set, q_set) for token in needed)
 
 
 def _cyrillic_only_type_extras(
@@ -7196,7 +7622,11 @@ def candidate_score(query: str, product: dict, *, trust_brand_context: bool = Fa
         return 0.0
     if not volume_units_compatible(identity, title, product):
         return 0.0
-    if _line_token_conflict(query, title, url):
+    if _line_token_conflict(query, title, url) or _sibling_line_conflict(query, title, url):
+        return 0.0
+    if _shade_conflict(query, title, url) or _zone_conflict(query, title, url):
+        return 0.0
+    if _curl_conflict(query, title, url) or _all_in_one_conflict(query, title, url):
         return 0.0
     if product.get("strength_match") == "mismatch":
         return 0.0

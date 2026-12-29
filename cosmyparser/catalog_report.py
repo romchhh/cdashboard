@@ -290,7 +290,18 @@ def reference_volume(product: dict, results: list):
     our = product.get("our_price")
     counts = Counter()
     closeness = {}
+    form_query = " ".join(
+        part for part in (
+            product.get("query"),
+            product.get("name"),
+            product.get("name_uk"),
+            product.get("option_value"),
+        ) if part
+    )
     for item in results:
+        title = item.get("title") or item.get("best_title") or ""
+        if form_query and title and not kinds_compatible(form_query, title):
+            continue
         vol = _volume_raw(item)
         price = valid_price(item.get("price"))
         if vol is None:
