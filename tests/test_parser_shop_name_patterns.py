@@ -52,6 +52,8 @@ def setup_module():
         "Renew",
         "Orising",
         "Joico",
+        "L'anza",
+        "Smart4derma",
     ):
         cp.register_brand(brand)
 
@@ -353,3 +355,144 @@ def test_feed_article_does_not_replace_the_product_name():
     assert "мус" in cp.query_variants(mousse)[0] or "003677" in " | ".join(cp.query_variants(mousse))
     assert _score(mousse, "Фітоесенціальний мінералізуючий мус для волосся Orising Mousse") >= 0.64
     assert _score(mousse, "Фітоесенціальний лосьйон проти випадання волосся Orising H.G. System") < 0.58
+
+
+def test_apostrophe_and_shop_code_do_not_hide_the_same_name():
+    lanza = "L'anza Healing Volume Thickening Conditioner кондиціонер для надання об'єму 100452-5949 1000ml"
+    assert cp.latin_product_name(lanza).lower().startswith("lanza healing volume")
+    assert cp.query_variants(lanza)[0].startswith("lanza healing volume")
+    assert not cp.query_variants(lanza)[0].startswith("anza ")
+    assert _score(lanza, "Кондиціонер для об'єму L'anza Healing Volume Thickening Conditioner") >= 0.64
+    assert _score(lanza, "L'anza Healing ColorCare Conditioner") < 0.58
+
+    orange = "La Sultane De Saba Beurre De Karite Fleur D'oranger Масло каріте з ароматом флердоранжу"
+    assert "doranger" in cp.latin_product_name(orange).lower()
+    assert _score(orange, "Масло каріте Fleur D'oranger La Sultane De Saba") >= 0.58
+    assert _score(orange, "Батер La Sultane De Saba Beurre de Karite Ambre Musc Santal") < 0.58
+
+    bioplasma = (
+        "Smart4Derma Bioplasma Smart Elixir Multipeptides Lifting "
+        "Інтелектуальна сироватка-еліксир \"Біоплазма\" 109167"
+    )
+    shop = "Інтелектуальна сироватка-еліксир «БІОПЛАЗМА» Smart4derma серія Ейдж перфоменс код 704"
+    assert _score(bioplasma, shop) >= 0.64
+    assert _score(
+        bioplasma,
+        "Порозвужуюча себорегулююча маска «БОСФЕЛІЯ» Smart4derma код 408",
+    ) < 0.58
+    assert _score(
+        "Joico Style and Finish Joiwhip Hold 7 Мус для укладання сильної фіксації",
+        "JOICO Лак швидковисихаючий сильної фіксації, фіксація 7-10, 300 ml",
+    ) < 0.58
+    assert _score(
+        "Pelart Laboratory Cleansing Gel For Brightening Гель для обличчя з ефектом освітлення",
+        "Очищувальний себорегулюючий гель для жирної шкіри Pelart Laboratory Cleansing Gel For Oily Skin 250m",
+        "https://mesobeauty.com.ua/product/cleansing-gel-for-brightening-250/",
+    ) < 0.58
+    assert _score(
+        "Pelart Laboratory Cleansing Gel For Brightening Гель для обличчя з ефектом освітлення",
+        "Гель для обличчя з ефектом освітлення Pelart Laboratory Cleansing Gel For Brightening 250 мл",
+        "https://makeup.com.ua/ua/product/1136709/",
+    ) >= 0.64
+
+
+def test_encoded_url_and_translit_slug_keep_the_same_name():
+    cp.register_brand("Pelart Laboratory")
+    cp.register_brand("Smart4derma")
+    cp.register_brand("American Crew")
+    pelart = "Pelart Laboratory Anti-Pollution Day Cream SPF 20 Денний крем-гель для обличчя з SPF 20"
+    pelart_title = "Денний крем-гель «ANTI-POLLUTION» SPF 20 Pelart Laboratory Day Cream 50 мл"
+    encoded = (
+        "https://mesobeauty.com.ua/product/"
+        "%D0%B4%D0%B5%D0%BD%D0%BD%D0%B8%D0%B9-%D0%BA%D1%80%D0%B5%D0%BC-%D0%B3%D0%B5%D0%BB%D1%8C-"
+        "anti-pollution-spf-20-pelart-laboratory-day-cream-50-%D0%BC%D0%BB/"
+    )
+    assert "bb" not in cp.normalize_text(cp.slug_text(encoded)).split()
+    assert _score(pelart, pelart_title, encoded) >= 0.64
+
+    bioplasma = (
+        "Smart4Derma Bioplasma Smart Elixir Multipeptides Lifting "
+        "Інтелектуальна сироватка-еліксир \"Біоплазма\" 109167"
+    )
+    shop = "Інтелектуальна сироватка-еліксир «БІОПЛАЗМА» Smart4derma серія Ейдж перфоменс код 704"
+    assert _score(
+        bioplasma,
+        shop,
+        "https://jokosmet.com.ua/product/intelektualna-syrovatka-eliksyr-bioplazma/",
+    ) >= 0.64
+    assert _score(
+        bioplasma,
+        "Порозвужуюча себорегулююча маска «БОСФЕЛІЯ» Smart4derma код 408",
+        "https://jokosmet.com.ua/product/porozvuzhuyucha-seboregulyuyucha-maska-bosfeliya/",
+    ) < 0.58
+    assert _score(
+        "American Crew Classic Forming Cream Крем для волосся 50g",
+        "Крем для волосся",
+        "https://shop.example/american-crew-acumen-firm-hold-grooming-cream/",
+    ) < 0.58
+
+
+def test_shop_spelling_aliases_and_omitted_line_codes_keep_the_same_name():
+    cp.register_brand("Curly Shyll")
+    cp.register_brand("Pelart Laboratory")
+    cp.register_brand("Holy Land")
+    cp.register_brand("Styx")
+    cp.register_brand("Colorescience")
+    cp.register_brand("D'Alba")
+    assert _score(
+        "Curly Shyll After Salon Care Hair pack Treatment Відновлююча маска для пошкодженого волосся",
+        "Curly Shyll – After Salon Care Hairpack Treatment – Відновлююча маска для пошкодженого волосся",
+    ) >= 0.64
+    assert _score(
+        "Pelart Laboratory 3D Moisturizing Cream For Day Use With SPF 30 Денний зволожуючий 3D крем для обличчя",
+        "Денний зволожувальний 3D-крем для обличчя, SPF 30 Pelart Laboratory 3D Moisturizing Cream For Day Usu With SPF 30 50 мл",
+    ) >= 0.64
+    assert _score(
+        "Pelart Laboratory 3D Moisturizing Cream For Day Use With SPF 30",
+        "Pelart Laboratory 3D Moisturizing Cream For Day Usu With SPF 30",
+    ) >= 0.64
+    assert _score(
+        "Pelart Laboratory R-5 Moisturizing Cream Ceramide Зволожуючий крем від псоріазу із церамідами",
+        "Pelart Laboratory Moisturizing Cream Ceramide Зволожувальний крем від псоріазу з церамідами 100 мл",
+    ) >= 0.64
+    assert _score(
+        "Pelart Laboratory R-5 Moisturizing Cream Ceramide Зволожуючий крем від псоріазу із церамідами",
+        "Мило від псоріазу з нейтральним pH Pelart Laboratory Soap 250 мл",
+    ) < 0.58
+    assert _score(
+        "Holy Land Cosmetics Alpha-Beta & Retinol Peeling Pads Серветки, що відлущують",
+        "Відлущувальні серветки Holy Land ABR Complex Pads 24 шт",
+    ) >= 0.64
+    assert _score(
+        "Holy Land Cosmetics Alpha-Beta & Retinol Day Defense Cream",
+        "Відлущувальні серветки Holy Land ABR Complex Pads 24 шт",
+    ) < 0.58
+    assert _score(
+        "Styx Naturcosmetic Aloe Vera Body Scrub Скраб для тіла Алое Вера",
+        "Скраб для тіла «Алое Вера» STYX Naturcosmetic Kunst der Korperpflege Aloe Vera Korperpeeling 150 мл",
+    ) >= 0.64
+    assert _score(
+        "D'Alba Waterfull Vegan Sleeping Pack Нічна гелева маска",
+        "Зволожувальна нічна маска D'alba Waterfull Sleeping Pack",
+    ) >= 0.64
+    assert _score(
+        "Colorescience Sunforgettable Total Protection Body Shield Сонцезахисний крем для тіла SPF 50",
+        "Сонцезахисний крем для тіла Colorescience Body Shield Classic SPF 50",
+        "https://beautis.com.ua/ua/colorescience-sunforgettable-body-shield-spf-50/",
+    ) >= 0.64
+    assert _score(
+        "Colorescience Sunforgettable Total Protection Body Shield Сонцезахисний крем для тіла SPF 50",
+        "Colorescience Total Protection Body Shield Glow SPF 50",
+    ) < 0.58
+    assert _score(
+        "Colorescience Sunforgettable Total Protection Body Shield Сонцезахисний крем для тіла SPF 50",
+        "Colorescience Total Protection No-Show Mineral Body Shield SPF 50",
+    ) < 0.58
+    assert _score(
+        "L'anza Healing Style Air Paste Finishing Hair Spray Паста-спрей для волосся",
+        "Повітряна паста Lanza Healing Style Air Paste",
+    ) >= 0.64
+    assert _score(
+        "Styx Naturcosmetic Intimate Wash Lotion Гель для інтимної гігієни",
+        "Aroma Derm Styx Naturcosmetic Intim Wasch Lotion - Інтим-гель для душу",
+    ) >= 0.58
