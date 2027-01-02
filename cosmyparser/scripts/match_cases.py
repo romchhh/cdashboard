@@ -5,7 +5,7 @@
 import sys, os; sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from cosmy_parse import candidate_score, extract_specs, finalize_product
 
-THRESHOLD = 0.58
+THRESHOLD = 0.52
 CASES = [
     # (запит, назва конкурента, той самий товар?)
     ("SeSDerma C-Vit Moisturizing Face Cream", "Зволожувальний крем проти зморщок SesDerma Laboratories C-Vit Moisturizing Face Cream", True),

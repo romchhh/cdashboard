@@ -221,7 +221,7 @@ async def parser_save_settings(
     price_high_ratio: float = Form(2.2),
     at_market_pct: float = Form(3.0),
     suspicious_gap_pct: float = Form(35.0),
-    min_similarity: float = Form(0.58),
+    min_similarity: float = Form(0.52),
     enabled_sites: list[str] = Form(default=[]),
 ):
     ps.save_settings(

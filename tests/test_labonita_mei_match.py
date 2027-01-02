@@ -51,7 +51,7 @@ def test_mei_serum_matches_from_ukrainian_title_and_english_slug():
         "price": 1250,
         "volume_match": "exact",
     }
-    assert cp.candidate_score(SERUM_QUERY, cream) < 0.58
+    assert cp.candidate_score(SERUM_QUERY, cream) < 0.52
 
 
 def test_mei_creams_match_when_english_sku_lives_in_the_slug():
@@ -76,7 +76,7 @@ def test_mei_creams_match_when_english_sku_lives_in_the_slug():
     }
     assert cp.candidate_score(WRINKLE_QUERY, wrinkle) >= 0.58
     assert cp.candidate_score(CREAM_QUERY, vital_cream) >= 0.58
-    assert cp.candidate_score(CREAM_QUERY, serum) < 0.58
+    assert cp.candidate_score(CREAM_QUERY, serum) < 0.52
     assert cp.candidate_score("Labonita Wrinkle Delete Cream", wrinkle) >= 0.58
 
 
@@ -98,7 +98,7 @@ def test_nmn_eye_duo_does_not_collapse_into_the_single_roller():
     }
     assert cp.candidate_score(duo_q, duo) >= 0.58
     assert cp.candidate_score(duo_q, single) < cp.candidate_score(duo_q, duo)
-    assert cp.candidate_score(single_q, duo) < 0.58
+    assert cp.candidate_score(single_q, duo) < 0.52
 
 
 def test_latin_c_in_cyrillic_serum_keeps_kind_conflict():

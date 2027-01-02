@@ -264,7 +264,7 @@ def _apply_settings(settings: dict | None) -> None:
     else:
         names = set(enabled)
         active = [s for s in cp._ALL_SITES if s.name in names]
-    min_sim = float(settings.get("min_similarity") or 0.58)
+    min_sim = float(settings.get("min_similarity") or 0.52)
     for site in cp._ALL_SITES:
         site.min_similarity = min_sim
     cp.SITES = active

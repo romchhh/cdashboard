@@ -89,7 +89,7 @@ _DEFAULT_SETTINGS = {
     "price_high_ratio": 2.2,
     "at_market_pct": 3.0,
     "suspicious_gap_pct": 35.0,
-    "min_similarity": 0.58,
+    "min_similarity": 0.52,
     "enabled_sites": [],  # відсутній ключ у файлі = усі крім DEFAULT_DISABLED_SITES; збережений [] = усі вимкнені
     "disabled_brands": [],  # brand names excluded from parsing
 }
@@ -2677,7 +2677,7 @@ def _apply_runtime_settings(settings: dict) -> None:
     cr.PRICE_HIGH_RATIO = float(settings.get("price_high_ratio") or cr.PRICE_HIGH_RATIO)
     cr.AT_MARKET_PCT = float(settings.get("at_market_pct") or cr.AT_MARKET_PCT)
     cr.SUSPICIOUS_GAP_PCT = float(settings.get("suspicious_gap_pct") or cr.SUSPICIOUS_GAP_PCT)
-    min_sim = float(settings.get("min_similarity") or 0.58)
+    min_sim = float(settings.get("min_similarity") or 0.52)
 
     if not getattr(cp, "_ALL_SITES", None):
         cp._ALL_SITES = list(cp.SITES)

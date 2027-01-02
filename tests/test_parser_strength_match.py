@@ -29,8 +29,8 @@ def test_retinal_number_matches_percent():
     assert _score("Medik8 Crystal Retinal 24", "Medik8 Crystal Retinal 0,24%") >= 0.58
     assert _score("Medik8 Crystal Retinal 10", "Medik8 Crystal Retinal 0,1%") >= 0.58
     assert _score("Medik8 Crystal Retinal 6", "Medik8 Crystal Retinal 0.06%") >= 0.58
-    assert _score("Medik8 Crystal Retinal 24", "Medik8 Crystal Retinal 0,2%") < 0.58
-    assert _score("Medik8 Crystal Retinal 24", "Medik8 Crystal Retinal 20") < 0.58
+    assert _score("Medik8 Crystal Retinal 24", "Medik8 Crystal Retinal 0,2%") < 0.52
+    assert _score("Medik8 Crystal Retinal 24", "Medik8 Crystal Retinal 20") < 0.52
 
 
 def test_retinal_cyrillic_and_night_serum_titles():
@@ -41,24 +41,24 @@ def test_retinal_cyrillic_and_night_serum_titles():
             "Medik8 Crystal Retinal Day Serum",
             "Medik8 Crystal Retinal – Нічна сироватка з ретиналем",
         )
-        < 0.58
+        < 0.52
     )
 
 
 def test_percent_in_title_keeps_plain_strength_number():
     assert _score("Sesderma C-Vit 5 Liposome Serum", "Sesderma C-Vit 5% Liposomal Serum 30ml") >= 0.58
-    assert _score("Sesderma C-Vit 5 Liposome Serum", "Sesderma C-Vit Liposomal Serum 30ml") < 0.58
+    assert _score("Sesderma C-Vit 5 Liposome Serum", "Sesderma C-Vit Liposomal Serum 30ml") < 0.52
     assert (
         _score(
             "SeSDerma Retises 0,5% Cream Forte",
             "Регенеруючий крем Sesderma Retises 1% Antiwrinkle Regenerative Cream Forte",
         )
-        < 0.58
+        < 0.52
     )
 
 
 def test_parent_card_without_strength_stays_below_threshold():
-    assert _score("Medik8 Crystal Retinal 24", "Medik8 Crystal Retinal") < 0.58
+    assert _score("Medik8 Crystal Retinal 24", "Medik8 Crystal Retinal") < 0.52
 
 
 def test_apply_matching_strength_picks_percent_variant():
