@@ -35,11 +35,13 @@ from cosmy_parse import (
     clear_hung_site,
     clear_http_memory_cache,
     release_host_pressure,
+    retry_hung_sites,
     ensure_brand_in_query,
     extract_brand,
     extract_volumes,
     format_volume,
     kinds_compatible,
+    product_kinds,
     VOLUME_RE,
     market_summary,
     normalize_text,
@@ -316,6 +318,16 @@ def reference_volume(product: dict, results: list):
     return extract_volumes(best)[0]
 
 
+def _single_mask_units(query: str, title: str, ref_volume, vol) -> bool:
+    units = {ref_volume[1], vol[1]}
+    if "pcs" not in units or not (units & {"ml", "g"}):
+        return False
+    pcs = ref_volume if ref_volume[1] == "pcs" else vol
+    if pcs[0] != 1:
+        return False
+    return "mask" in product_kinds(query) and "mask" in product_kinds(title)
+
+
 def classify(product: dict, item: dict, ref_volume) -> str:
     price = valid_price(item.get("price"))
     our = product.get("our_price")
@@ -334,12 +346,11 @@ def classify(product: dict, item: dict, ref_volume) -> str:
     )
     if form_query and title and not kinds_compatible(form_query, title):
         return "low_match"
-    if ref_volume is not None and vol is not None and not volumes_equal(vol, ref_volume):
-        return "other_volume"
     if (
         ref_volume is not None
         and vol is not None
-        and ref_volume[1] != vol[1]
+        and not volumes_equal(vol, ref_volume)
+        and not _single_mask_units(form_query or product.get("query") or "", title, ref_volume, vol)
     ):
         return "other_volume"
     if item.get("in_stock") is False:
@@ -635,7 +646,9 @@ def prepare_brand_shops(prior: Optional[dict], catalog: list) -> dict:
             if role == "absent":
                 skip_absent.add(site.name)
             elif role == "dead":
-                skip_dead.add(site.name)
+                # Минулий обхід міг зірватися через таймаут. Повторна невпевнена
+                # перевірка більше не вимикає магазин на весь бренд.
+                continue
     return {
         "roles": roles,
         "urls": urls,
@@ -1128,8 +1141,9 @@ def run_catalog(
             if run_cancelled:
                 break
             if batch_start:
-                # Завислий магазин лишається пропущеним до кінця бренду.
+                # Перше зависання не тримає магазин до кінця бренду: наступна пачка питає знову.
                 release_host_pressure(keep_hung=True)
+                retry_hung_sites()
                 time.sleep(BATCH_PAUSE_SEC)
             batch = list(enumerate(catalog[batch_start:batch_start + BATCH_SIZE], batch_start))
             with ThreadPoolExecutor(max_workers=parallel) as pool:

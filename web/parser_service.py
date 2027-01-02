@@ -327,6 +327,7 @@ def _ensure_remote_poller(job: dict) -> None:
                             source="brand_report",
                             error=None,
                         )
+                        sync_brand_coverage_status(brand, report)
                         _rotation_mark_finished(brand, ok=True)
                     _publish_status(
                         {
@@ -1529,7 +1530,27 @@ def _reconcile_brand_status(
             eff = _effective_brand_state(
                 st, rep, catalog_count=count, parsed_count=parsed
             )
-            if eff == "done" or rep.get("last_parsed_at"):
+            gaps = False
+            # Список брендів не вантажить повний звіт. Хвіст перевіряємо після job.
+            if check_partial:
+                try:
+                    saved = load_brand_report(brand)
+                except Exception:
+                    saved = None
+                if saved:
+                    gaps = (
+                        report_has_coverage_gaps(saved)
+                        or brand_still_has_unfinished(brand, catalog_for_brand(brand), saved)
+                    )
+            if gaps:
+                st.update(
+                    state="partial",
+                    error=None,
+                    source="coverage_sync",
+                    last_parsed_at=(saved or {}).get("generated_at") or st.get("last_parsed_at"),
+                    total=(saved or {}).get("catalog_total") or st.get("total") or count or None,
+                )
+            elif eff == "done" or rep.get("last_parsed_at"):
                 st.update(_brand_row_from_report(rep, catalog_count=count, parsed_count=parsed))
             elif prev_state == "running":
                 if _brand_ever_parsed(st, rep, parsed_count=parsed):
@@ -1981,10 +2002,82 @@ def row_has_real_answer(row: dict | None) -> bool:
     return False
 
 
+def _shop_pass_incomplete(info: dict | None) -> bool:
+    if not isinstance(info, dict):
+        return True
+    status = str(info.get("status") or "")
+    if status in ("match", "low_match", "other_volume", "odd_price", "out_of_stock", "not_found"):
+        return False
+    reason = str(info.get("reason") or "")
+    if status in ("unavailable", "error", "timeout", ""):
+        return True
+    return "завис" in reason or "не відповів" in reason or "старті бренду" in reason
+
+
+def _row_pass_incomplete(row: dict | None) -> bool:
+    if not isinstance(row, dict):
+        return False
+    if row_brand_absent_coverage_thin(row):
+        return True
+    shops = row.get("shops")
+    if not isinstance(shops, dict) or not shops:
+        return True
+    unanswered = sum(1 for info in shops.values() if _shop_pass_incomplete(info if isinstance(info, dict) else None))
+    return unanswered >= 8
+
+
+def _recount_kept_matches(row: dict) -> None:
+    shops = row.get("shops") or {}
+    matched = [
+        info for info in shops.values()
+        if isinstance(info, dict) and info.get("status") == "match" and info.get("price") is not None
+    ]
+    prices = sorted(float(info["price"]) for info in matched)
+    carrying = [info for info in shops.values() if isinstance(info, dict) and info.get("status") != "no_brand"]
+    row["found"] = len(prices)
+    row["shops_with_brand"] = len(carrying)
+    row["found_label"] = f"{len(prices)} з {len(carrying) or len(shops)}"
+    if not prices:
+        row["market_min"] = row["market_median"] = row["market_avg"] = row["market_max"] = None
+        row["min_site"] = row["min_url"] = None
+        return
+    min_info = min(matched, key=lambda info: float(info["price"]))
+    row["market_min"] = prices[0]
+    row["min_site"] = next(site for site, info in shops.items() if info is min_info)
+    row["min_url"] = min_info.get("url")
+    row["market_max"] = prices[-1]
+
+
 def retain_previous_shop_hits(row: dict, prev: dict | None, *, parsed_at: str | None = None) -> bool:
-    """Після нового проходу лишаємо лише свіжі ціни. Стару картку більше не підставляємо."""
-    del row, prev, parsed_at
-    return False
+    """Обірваний прохід не затирає ціну, яку магазин минулого разу вже віддав.
+
+    Свіже «не знайдено» лишається: магазин відповів, старої картки більше немає.
+    """
+    del parsed_at
+    if not isinstance(row, dict) or not isinstance(prev, dict):
+        return False
+    if not _row_pass_incomplete(row):
+        return False
+    prev_shops = prev.get("shops")
+    shops = row.get("shops")
+    if not isinstance(prev_shops, dict) or not isinstance(shops, dict):
+        return False
+    kept = False
+    saved = {"match", "low_match", "other_volume", "odd_price", "out_of_stock"}
+    for site, old in prev_shops.items():
+        if not isinstance(old, dict) or str(old.get("status") or "") not in saved:
+            continue
+        current = shops.get(site)
+        if isinstance(current, dict) and not _shop_pass_incomplete(current):
+            continue
+        restored = dict(old)
+        restored["kept"] = True
+        shops[site] = restored
+        kept = True
+    if kept:
+        row["shops"] = shops
+        _recount_kept_matches(row)
+    return kept
 
 
 def row_brand_absent_coverage_thin(row: dict | None) -> bool:
@@ -3227,6 +3320,7 @@ def _run_report_job(
                 source="brand_report",
                 error=None,
             )
+            sync_brand_coverage_status(brand, report)
         elif brand:
             _update_brand_status(
                 brand,
@@ -3235,6 +3329,7 @@ def _run_report_job(
                 source="brand_report",
                 error=None,
             )
+            sync_brand_coverage_status(brand, report)
         else:
             _seed_brand_status_from_report(report)
             for b in brands_to_touch:
@@ -3298,6 +3393,7 @@ def _run_report_job(
                     source="brand_report",
                     error=None,
                 )
+                sync_brand_coverage_status(brand, report)
         if resume and catchup_days:
             tail_note = " · допарсер візьме решту, коли парсер звільниться"
         elif resume and not at_front:
@@ -3382,6 +3478,7 @@ def _run_report_job(
                 counts,
                 brands=brands_to_touch,
                 job_error=str(exc),
+                check_partial=True,
             )
         if brand:
             _rotation_mark_finished(brand, ok=False, error=str(exc))
@@ -4207,7 +4304,15 @@ def sync_brand_coverage_status(brand: str, report: dict | None = None) -> str | 
     if state == "running":
         return state or None
     unfinished = brand_unfinished_count(brand, saved)
-    has_gaps = unfinished > 0 or report_has_coverage_gaps(saved)
+    try:
+        items = catalog_for_brand(brand)
+    except Exception:
+        items = []
+    has_gaps = unfinished > 0 or report_has_coverage_gaps(saved) or (
+        bool(items)
+        and isinstance(saved, dict)
+        and brand_still_has_unfinished(brand, items, saved)
+    )
     if has_gaps and state in ("done", "", "never"):
         _update_brand_status(
             brand,
@@ -4809,6 +4914,7 @@ def _save_stopped_brand_report(brand: str | None, lane: str | None = None) -> No
         source="brand_report",
         error=None,
     )
+    sync_brand_coverage_status(brand, report)
 
 
 def stop_report(*, brand: str | None = None, lane: str | None = None) -> tuple[dict, int]:

@@ -683,6 +683,36 @@ def test_missed_priority_shop_is_not_a_finished_miss():
     assert ps.row_search_finished(row) is False
 
 
+def test_incomplete_pass_keeps_the_previous_shop_price(monkeypatch):
+    import web.parser_service as ps
+
+    monkeypatch.setattr(ps, "site_names", lambda: [f"Shop{i}" for i in range(40)])
+    prev = {
+        "shops": {
+            "Makeup": {
+                "status": "match",
+                "price": 2790,
+                "url": "https://makeup.example/algae",
+                "title": "Thalgo Micronized Marine Algae",
+            }
+        }
+    }
+    row = {
+        "id": 4,
+        "our_price": 2790,
+        "found": 0,
+        "shops": {
+            "Lullaby": {"status": "no_brand"},
+            "Top Beauty": {"status": "no_brand"},
+            "DeadSea": {"status": "no_brand"},
+        },
+    }
+    assert ps.retain_previous_shop_hits(row, prev, parsed_at="2026-12-01T01:00:00") is True
+    assert row["shops"]["Makeup"]["status"] == "match"
+    assert row["shops"]["Makeup"]["price"] == 2790
+    assert row["found"] == 1
+
+
 def test_miss_does_not_keep_the_previous_shop_price():
     import web.parser_service as ps
 
@@ -760,6 +790,28 @@ def test_thin_no_brand_coverage_stays_unfinished(monkeypatch):
     assert ps.row_search_finished(full) is True
 
 
+def test_incomplete_brand_stays_partial(tmp_path, monkeypatch):
+    import web.parser_service as ps
+
+    monkeypatch.setattr(ps.store, "DB_PATH", tmp_path / "parser.db")
+    monkeypatch.setattr(ps.store, "JSON_DIR", tmp_path / "no-json")
+    monkeypatch.setattr(
+        ps,
+        "load_catalog",
+        lambda force=False: [{"id": i, "brand": "Thalgo"} for i in range(3)],
+    )
+    ps.store.save_report(
+        "thalgo",
+        {
+            "generated_at": "2027-01-02T02:25:17",
+            "rows": [_finished(0), _finished(1)],
+        },
+    )
+    ps._update_brand_status("Thalgo", state="done", last_parsed_at="2027-01-02T02:25:17")
+    assert ps.sync_brand_coverage_status("Thalgo") == "partial"
+    assert ps.load_brand_status()["Thalgo"]["state"] == "partial"
+
+
 def test_brand_still_has_unfinished_after_chunk(monkeypatch):
     import web.parser_service as ps
 
@@ -805,6 +857,32 @@ def test_url_150ml_is_not_a_500ml_price():
         ref,
     )
     assert status == "other_volume"
+
+
+def test_one_sheet_mask_ml_is_not_another_volume():
+    query = "Thalgo Masque Anti-Soif Зволожуюча маска 101116-6201 1шт"
+    title = "Thalgo Thirst Quenching Shot Mask 20 мл"
+    ref = reference_volume(
+        {"query": query, "option_value": "1шт", "name": query, "our_price": 648},
+        [],
+    )
+    status = classify(
+        {"query": query, "option_value": "1шт", "name": query, "our_price": 648},
+        {"title": title, "url": "https://shop.example/mask", "price": 648, "match": 0.86},
+        ref,
+    )
+    assert status == "match"
+    pack = "Thalgo Masque Shot Booster dEnergie Маска проти втоми 101117-6206 5шт"
+    pack_ref = reference_volume(
+        {"query": pack, "option_value": "5шт", "name": pack, "our_price": 3216},
+        [],
+    )
+    pack_status = classify(
+        {"query": pack, "option_value": "5шт", "name": pack, "our_price": 3216},
+        {"title": "Thalgo Energy Booster Shot Mask 20 мл", "url": "https://shop.example/one", "price": 648, "match": 0.86},
+        pack_ref,
+    )
+    assert pack_status == "other_volume"
 
 
 def test_listing_without_volume_opens_one_product_page(monkeypatch):

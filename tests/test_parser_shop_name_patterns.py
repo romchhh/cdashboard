@@ -67,6 +67,7 @@ def setup_module():
         "VT Cosmetics",
         "Academie",
         "Bali Body",
+        "Thalgo",
     ):
         cp.register_brand(brand)
 
@@ -964,4 +965,69 @@ def test_normal_shop_deviations_still_match_the_same_sku():
         "Biodance Bio-Collagen Real Deep Mask Набір колагенових гідрогелевих масок",
         "Колагенова гідрогелева маска Biodance Bio-Collagen Real Deep Mask",
     ) < 0.52
+
+
+def test_thalgo_shop_renames_and_shower_oil_match_the_same_sku():
+    assert _score(
+        "Thalgo Islands Shower Oil Шовковиста гель-олія для душу 107840",
+        "Thalgo Spa Relaxing Shower Oil",
+    ) >= 0.52
+    assert _score(
+        "Thalgo Islands Shower Oil Шовковиста гель-олія для душу 107840",
+        "Олія для душу Thalgo Islands Shower Oil 150 мл",
+    ) >= 0.52
+    assert _score(
+        "Thalgo Islands Shower Oil Шовковиста гель-олія для душу 107840",
+        "Thalgo Marine Shower Gel",
+    ) < 0.52
+    assert _score(
+        "Thalgo Smooth Island Cream Розкішний крем 107841",
+        "Розкішний крем для тіла Острови Thalgo Islands Luscious Cream 200 мл",
+    ) >= 0.52
+    assert _score(
+        "Thalgo Smooth Island Cream Розкішний крем 107841",
+        "Шовковий крем Thalgo Indoceane Silky Smooth Cream",
+    ) < 0.52
+    assert _score(
+        "Thalgo Masque Anti-Soif Зволожуюча маска 101116-6201 1шт",
+        "Thalgo Thirst Quenching Shot Mask 20 мл",
+    ) >= 0.52
+    assert _score(
+        "Thalgo Masque Anti-Soif Зволожуюча маска 101116-6201 1шт",
+        "Thalgo Energy Booster Shot Mask",
+    ) < 0.52
+    assert _score(
+        "Thalgo Masque Shot Booster dEnergie Маска проти втоми 101117-6206 5шт",
+        "Thalgo Energy Booster Shot Mask 20 мл",
+    ) < 0.52
+    assert _score(
+        "Thalgo Micro-Exploded Marine Algae Мікронізовані морські водорості 107843",
+        "Мікронізовані морські водорості Thalgo Micronized Marine Algae",
+    ) >= 0.52
+    assert _score(
+        "Thalgo Micro-Exploded Marine Algae Мікронізовані морські водорості 107843",
+        "Мило Thalgo Micronized Marine Algae Cleansing Bar",
+    ) < 0.52
+    assert _score(
+        "Thalgo Hydration Beauty Set Набір Відкриття зволоження 112976",
+        "Thalgo Hydration Beauty Kit",
+    ) >= 0.52
+    assert _score(
+        "Thalgo Hydration Beauty Set Набір Відкриття зволоження 112976",
+        "Thalgo Hydrating Ritual Kit",
+    ) < 0.52
+    assert _score(
+        "Thalgo Post-Peeling Marin Repairing Balm Заспокійливий відновлюючий бальзам 105149",
+        "Заспокійливий відновлюючий бальзам THALGO SOOTHING REPAIRING BALM",
+    ) >= 0.52
+    assert _score(
+        "Thalgo Post-Peeling Marin Repairing Balm Заспокійливий відновлюючий бальзам 105149",
+        "Thalgo Post-Peeling Marin Sunscreen SPF 50",
+    ) < 0.52
+    assert "thalgo islands luscious cream" in cp.query_variants(
+        "Thalgo Smooth Island Cream Розкішний крем 107841"
+    )
+    assert "thalgo thirst quenching" in cp.query_variants(
+        "Thalgo Masque Anti-Soif Зволожуюча маска 101116-6201 1шт"
+    )
 

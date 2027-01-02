@@ -3591,6 +3591,8 @@ def _sibling_line_conflict(query: str, title: str, url: str = "") -> bool:
             return False
     if query_only and title_only and _paraphrase_same_sku(query, title, url, query_tokens, title_tokens):
         return False
+    if query_only and title_only and _renamed_same_sku(query, title, url):
+        return False
     return bool(query_only and title_only)
 
 
@@ -3864,6 +3866,8 @@ _PACK_KIT_RE = re.compile(r"\bkit\b", flags=re.IGNORECASE)
 
 def _kit_sku_conflict(query: str, title: str, url: str = "") -> bool:
     """Firm Favourites і Firm Favourites Kit — різні набори."""
+    if _renamed_same_sku(query, title, url):
+        return False
     q_kit = bool(_PACK_KIT_RE.search(normalize_text(query)))
     t_kit = bool(_PACK_KIT_RE.search(normalize_text(f"{title} {url}")))
     if q_kit == t_kit:
@@ -4036,6 +4040,17 @@ def _harmonize_cream_serum_kinds(q_kinds: set, t_kinds: set) -> tuple[set, set]:
     return q_kinds, t_kinds
 
 
+def _shower_oil_kinds(text: str, kinds: set) -> set:
+    """Гель-олія для душу і олія для душу — той самий засіб, не гель і не крем."""
+    kinds = set(kinds)
+    blob = normalize_text(text)
+    shower = any(marker in blob for marker in ("душ", "shower", "douche"))
+    gel_oil = "гельол" in blob.replace(" ", "").replace("-", "") or "gel oil" in blob or "huile de douche" in blob
+    if "oil" in kinds and (shower or gel_oil) and "gel" in kinds:
+        kinds.discard("gel")
+    return kinds
+
+
 _ACCESSORY_RE = re.compile(
     r"\b(?:case|cover|pouch)\b|чохол|чехол|футляр",
     flags=re.IGNORECASE,
@@ -4061,6 +4076,8 @@ def kinds_compatible(query: str, title: str) -> bool:
     if not q_kinds or not t_kinds:
         return True
     q_kinds, t_kinds = _harmonize_cream_serum_kinds(q_kinds, t_kinds)
+    q_kinds = _shower_oil_kinds(query, q_kinds)
+    t_kinds = _shower_oil_kinds(title, t_kinds)
     for left, right in KIND_CONFLICTS:
         if q_kinds & left and t_kinds & right and not (t_kinds & left):
             return False
@@ -4068,6 +4085,19 @@ def kinds_compatible(query: str, title: str) -> bool:
         if t_kinds & left and q_kinds & right and not (q_kinds & left) and not (q_kinds & t_kinds):
             return False
     return True
+
+
+def _single_mask_fill(query: str, title: str, q_vol, t_vol) -> bool:
+    """Одна тканинна маска у фіді часто «1 шт», а магазин пише обʼєм саше."""
+    if not q_vol or not t_vol:
+        return False
+    units = {q_vol[1], t_vol[1]}
+    if "pcs" not in units or not (units & {"ml", "g"}):
+        return False
+    pcs = q_vol if q_vol[1] == "pcs" else t_vol
+    if pcs[0] != 1:
+        return False
+    return "mask" in product_kinds(query) and "mask" in product_kinds(title)
 
 
 def volume_units_compatible(query: str, title: str, product: Optional[dict] = None) -> bool:
@@ -4084,6 +4114,8 @@ def volume_units_compatible(query: str, title: str, product: Optional[dict] = No
     if not q_vols or not t_vols:
         return True
     if q_vols[0][1] == t_vols[0][1]:
+        return True
+    if _single_mask_fill(query, title, q_vols[0], t_vols[0]):
         return True
     return _same_fill(q_vols[0], t_vols[0])
 
@@ -4233,6 +4265,68 @@ def query_variants(query: str) -> list:
     return ordered[:6]
 
 
+# Фід і магазин називають той самий засіб по-різному. Пара діє лише всередині бренду.
+_RENAMED_SKU_GROUPS = (
+    ("smooth island cream", "islands luscious cream"),
+    ("islands shower oil", "spa relaxing shower oil", "relaxing shower oil", "олія для душу острови", "олiя для душу острови"),
+    ("masque anti soif", "anti soif", "thirst quenching"),
+    ("booster denergie", "booster d energie", "energy booster shot"),
+    ("micro exploded marine algae", "micronized marine algae", "micronised marine algae"),
+    ("hydration beauty set", "hydration beauty kit"),
+    ("post peeling marin", "soothing repairing balm"),
+)
+
+
+def _rename_blob(text: str) -> str:
+    blob = normalize_text(text or "").replace("-", " ")
+    return re.sub(r"\s+", " ", blob).strip()
+
+
+def _renamed_same_sku(query: str, title: str, url: str = "") -> bool:
+    """Магазин продає той самий SKU під іншою офіційною назвою."""
+    brand = extract_brand(query)
+    if brand != "thalgo":
+        return False
+    q_blob = _rename_blob(identity_query(query) or query)
+    t_blob = _rename_blob(f"{title} {slug_text(url)}")
+    if not q_blob or not t_blob:
+        return False
+    if _renamed_form_conflict(query, title):
+        return False
+    for group in _RENAMED_SKU_GROUPS:
+        q_hit = any(phrase in q_blob for phrase in group)
+        # Картка має назвати саме іншу назву, а не повторити слово з фіда.
+        t_alt = any(phrase in t_blob and phrase not in q_blob for phrase in group)
+        if q_hit and t_alt:
+            return True
+    return False
+
+
+def _renamed_form_conflict(query: str, title: str) -> bool:
+    q_blob = _rename_blob(query)
+    t_blob = _rename_blob(title)
+    markers = ("soap", "cleansing bar", "мило", "sunscreen", "spf")
+    return any(marker in t_blob and marker not in q_blob for marker in markers)
+
+
+def _renamed_search_aliases(query: str) -> list[str]:
+    """Пошук має питати магазин тією назвою, яку він сам друкує на картці."""
+    if extract_brand(query) != "thalgo":
+        return []
+    q_blob = _rename_blob(identity_query(query) or query)
+    aliases = []
+    for group in _RENAMED_SKU_GROUPS:
+        if not any(phrase in q_blob for phrase in group):
+            continue
+        for phrase in group:
+            if phrase in q_blob:
+                continue
+            if re.search(r"[а-яіїєґ]", phrase):
+                continue
+            aliases.append(f"thalgo {phrase}")
+    return aliases
+
+
 def _name_search_aliases(query: str) -> list[str]:
     """Ключі, які магазин індексує інакше, ніж фід: Oil Free, 5 alpha, I Beauty."""
     latin = latin_product_name(query) or query
@@ -4253,6 +4347,7 @@ def _name_search_aliases(query: str) -> list[str]:
         latin_name = latin_product_name(query)
         if latin_name:
             aliases.append(f"{latin_name} set")
+    aliases.extend(_renamed_search_aliases(query))
     if "oilfree" in low.replace(" ", "").replace("-", ""):
         aliases.append(re.sub(r"oil[\s\-]?free", "oil free", low, flags=re.I))
         aliases.append(re.sub(r"oilfree", "oil free", low, flags=re.I))
@@ -4383,7 +4478,14 @@ def _listing_is_exact(query: str, item: dict, site: SiteConfig) -> bool:
         return False
     q_vols = extract_volumes(query)
     t_vols = extract_volumes(title) or extract_volumes(url_volume_text(url))
-    same_volume = bool(q_vols and t_vols and volumes_equal(q_vols[0], t_vols[0]))
+    same_volume = bool(
+        q_vols
+        and t_vols
+        and (
+            volumes_equal(q_vols[0], t_vols[0])
+            or _single_mask_fill(query, title, q_vols[0], t_vols[0])
+        )
+    )
     if q_vols and t_vols and not same_volume:
         return False
     product = {
@@ -6822,6 +6924,16 @@ def apply_matching_option(product: dict, query_volume) -> dict:
     if current and volumes_equal(current, query_volume):
         product["volume_match"] = "exact"
         return product
+    if (
+        current
+        and query_volume
+        and query_volume[1] == "pcs"
+        and query_volume[0] == 1
+        and current[1] in ("ml", "g")
+        and "mask" in product_kinds(product.get("title") or "")
+    ):
+        product["volume_match"] = "exact"
+        return product
     for option in options:
         if not volumes_equal(option.get("volume_raw"), query_volume):
             continue
@@ -8415,6 +8527,8 @@ def _name_supported(query: str, title: str, url: str = "") -> bool:
         return True
     if _moist_cyte_same(query, title, url):
         return True
+    if _renamed_same_sku(query, title, url):
+        return True
     tokens = _identity_tokens(query)
     if not tokens:
         return True
@@ -8870,6 +8984,12 @@ def candidate_score(query: str, product: dict, *, trust_brand_context: bool = Fa
         and kinds_compatible(query, title)
     ):
         score = max(score, 0.84)
+    if (
+        _renamed_same_sku(query, title, url)
+        and volume_match != "mismatch"
+        and kinds_compatible(identity_query(query) + " " + query, title)
+    ):
+        score = max(score, 0.86)
     # Перейменована та сама позиція не має падати через зайві слова магазину.
     if (
         volume_match != "mismatch"
@@ -8879,7 +8999,7 @@ def candidate_score(query: str, product: dict, *, trust_brand_context: bool = Fa
     ):
         score = max(score, 0.74)
     # 2в1 / набір / пробник лишаються іншим SKU навіть після бонусу за обʼєм.
-    if missing_groups & {"duo", "set", "sample"}:
+    if missing_groups & {"duo", "set", "sample"} and not _renamed_same_sku(query, title, url):
         score = min(score, NAME_REJECT_CAP)
     # Крем для очей не стає кремом для обличчя лише через спільну назву лінійки.
     if "eye" in missing_groups:
@@ -9413,9 +9533,24 @@ _HUNG_SITES: set[str] = set()
 _HUNG_LOCK = threading.Lock()
 
 
+_HUNG_STRIKES: dict[str, int] = {}
+
+
 def reset_hung_sites() -> None:
     with _HUNG_LOCK:
         _HUNG_SITES.clear()
+        _HUNG_STRIKES.clear()
+
+
+def retry_hung_sites() -> None:
+    """Наступна пачка знову питає магазин, який завис лише раз.
+
+    Друге зависання лишає магазин пропущеним до кінця бренду.
+    """
+    with _HUNG_LOCK:
+        for name in list(_HUNG_SITES):
+            if _HUNG_STRIKES.get(name, 0) < 2:
+                _HUNG_SITES.discard(name)
 
 
 def clear_hung_site(name: str) -> None:
@@ -9434,6 +9569,7 @@ def _site_is_hung(name: str) -> bool:
 def _note_hung_site(name: str) -> None:
     with _HUNG_LOCK:
         _HUNG_SITES.add(name)
+        _HUNG_STRIKES[name] = _HUNG_STRIKES.get(name, 0) + 1
 # Залишено для ручного відключення магазину, який стабільно падає з винятком.
 SLOW_SITE_STRIKES = 6
 SITE_COOLDOWN = 45.0

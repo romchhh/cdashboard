@@ -1,8 +1,8 @@
 """Магазин, який уже відповів, можна перепитати. Мовчазний — ні.
 
-У межах бренду завислий хост не скидаємо між пачками: інакше кожен наступний
-товар знову чекає той самий таймаут. Якщо на сусідньому SKU магазин відповів,
-повтор для тонкого рядка лишається.
+Перше зависання скидаємо перед наступною пачкою, щоб магазин знову спитали.
+Друге зависання лишає хост пропущеним до кінця бренду. Якщо на сусідньому SKU
+магазин відповів, повтор для тонкого рядка лишається.
 """
 
 from __future__ import annotations
@@ -425,6 +425,11 @@ def test_release_host_pressure_keeps_shop_cookies():
     assert not cp._site_is_hung("Makeup")
     cp._note_hung_site("Makeup")
     cp.release_host_pressure(keep_hung=True)
+    assert cp._site_is_hung("Makeup")
+    cp.retry_hung_sites()
+    assert not cp._site_is_hung("Makeup")
+    cp._note_hung_site("Makeup")
+    cp.retry_hung_sites()
     assert cp._site_is_hung("Makeup")
     cp.reset_host_state()
     assert "makeup.example" not in cp._HOST_COOKIES

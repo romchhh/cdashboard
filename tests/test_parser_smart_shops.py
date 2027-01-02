@@ -93,7 +93,7 @@ def test_prepare_skips_confirmed_absent_and_dead(monkeypatch):
         [{"id": 1, "query": "Atache Cream 50 ml"}],
     )
     assert "EmptyShop" in plan["skip_absent"]
-    assert "DeadShop" in plan["skip_dead"]
+    assert "DeadShop" not in plan["skip_dead"]
     assert "Makeup" not in plan["skip_absent"]
     assert "Krasota.shop" not in plan["skip_absent"]
     assert "NewShop" not in plan["skip_absent"]
